@@ -1,14 +1,14 @@
 ---
-title: 总索引
-tags: [索引]
+title: Index
+tags: [index]
 created: 2026-01-01
 updated: 2026-01-01
 ---
 
-# 总索引
+# Index
 
-## 笔记
+## Notes
 
-## 项目
+## Projects
 
-## 人物
+## People
