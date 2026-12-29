@@ -3,12 +3,19 @@ on: [push, pull_request]
 jobs:
   vault:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Validate vault
-        run: python3 .vault-tools/vault.py validate
-      - name: Smoke tests
+          python-version: ${{ matrix.python-version }}
+      - name: Shell syntax check
+        run: bash -n .vault-tools/commit.sh .vault-tools/export.sh
+      - name: Validate vault (strict)
+        run: python3 .vault-tools/vault.py validate --strict
+      - name: Test suite (unit, merge, API, design audit)
         run: python3 .vault-tools/tests/test_vault.py
+      - name: Build static web snapshot
+        run: python3 .vault-tools/vault.py build-web --output /tmp/ai-notes-snapshot.html
