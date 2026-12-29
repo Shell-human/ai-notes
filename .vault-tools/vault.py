@@ -5,13 +5,13 @@ import hashlib, json, pathlib, re, sys, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 INDEX = ROOT / ".vault-index.json"
-SKIP = {".git", ".vault-tools", ".obsidian", "90-模板"}
+SKIP = {".git", ".vault-tools", ".obsidian", "90-templates"}
 FM = re.compile(r"^---\n(.*?)\n---\n", re.S)
 LINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
 
 def notes():
     for p in sorted(ROOT.rglob("*.md")):
-        if any(part in SKIP for part in p.relative_to(ROOT).parts):
+        if any(part in SKIP for part in p.relative_to(ROOT).parts) or p.name.startswith("README") or p.name == "LICENSE":
             continue
         yield p
 
