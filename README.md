@@ -122,7 +122,7 @@ Every command supports `--json` for structured AI agent automation.
 | `⌘K` / `Ctrl+K` | Open Spotlight-style Command Palette (fuzzy search notes & commands) |
 | `N` / `E` / `⌘S` | New note / Edit current note / Save changes |
 | `[[` / `#` | In-editor note link and tag autocomplete (`↑↓`, `Enter`/`Tab`, `Esc`) |
-| `/` / `I` / `⌘\` | Focus list search / Toggle right inspector / Toggle sidebar |
+| `/` / `I` / `⌘\` / `⇧⌘\` | Focus list search / Toggle inspector / Toggle outer sidebar / Toggle note list |
 
 ---
 

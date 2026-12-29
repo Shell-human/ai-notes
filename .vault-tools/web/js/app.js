@@ -62,6 +62,8 @@ const state = {
   syncing: false,
   selectionMode: false,
   selectedPaths: new Set(),
+  lastClickedPath: null,
+  sidebarHiddenBeforeListCollapse: false,
   pendingBatchTrash: false,
   graphNodeSelected: false,
   autocomplete: {
@@ -921,18 +923,91 @@ function renderNoteList() {
   `;
 
   listEl.querySelectorAll('[data-path]').forEach((row) => {
-    row.addEventListener('click', () => {
+    row.addEventListener('click', (e) => {
       const targetPath = row.dataset.path;
+      const metaToggle = !IS_STATIC && (e.metaKey || e.ctrlKey);
+      const shiftRange = !IS_STATIC && e.shiftKey;
+
+      if (!state.selectionMode && (metaToggle || shiftRange)) {
+        guardUnsaved(() => {
+          state.selectionMode = true;
+          const pane = el('list-pane');
+          if (pane) pane.dataset.selecting = 'true';
+          if (shiftRange && (state.lastClickedPath || state.selectedPath)) {
+            const anchor = state.lastClickedPath || state.selectedPath;
+            const paths = state.notes.map((n) => n.path);
+            const i1 = paths.indexOf(anchor);
+            const i2 = paths.indexOf(targetPath);
+            if (i1 >= 0 && i2 >= 0) {
+              const [lo, hi] = i1 <= i2 ? [i1, i2] : [i2, i1];
+              for (let i = lo; i <= hi; i += 1) state.selectedPaths.add(paths[i]);
+            } else {
+              state.selectedPaths.add(targetPath);
+            }
+          } else {
+            if (state.selectedPath && state.selectedPath !== targetPath) {
+              state.selectedPaths.add(state.selectedPath);
+            }
+            state.selectedPaths.add(targetPath);
+          }
+          state.lastClickedPath = targetPath;
+          renderNoteList();
+          updateDetailToolbar();
+        });
+        return;
+      }
+
       if (state.selectionMode) {
-        if (state.selectedPaths.has(targetPath)) state.selectedPaths.delete(targetPath);
-        else state.selectedPaths.add(targetPath);
+        if (shiftRange && state.lastClickedPath) {
+          const paths = state.notes.map((n) => n.path);
+          const i1 = paths.indexOf(state.lastClickedPath);
+          const i2 = paths.indexOf(targetPath);
+          if (i1 >= 0 && i2 >= 0) {
+            const [lo, hi] = i1 <= i2 ? [i1, i2] : [i2, i1];
+            for (let i = lo; i <= hi; i += 1) state.selectedPaths.add(paths[i]);
+          }
+        } else if (state.selectedPaths.has(targetPath)) {
+          state.selectedPaths.delete(targetPath);
+        } else {
+          state.selectedPaths.add(targetPath);
+        }
+        state.lastClickedPath = targetPath;
         renderNoteList();
         return;
       }
+
+      state.lastClickedPath = targetPath;
       if (targetPath === state.selectedPath && state.mode === 'edit') return;
       guardUnsaved(() => openNote(targetPath, true));
     });
   });
+}
+
+function syncPaneToggleButtons() {
+  const root = el('app-root');
+  if (!root) return;
+  const sidebarHidden = root.dataset.sidebarHidden === 'true';
+  const listHidden = root.dataset.listHidden === 'true';
+
+  const listToggle = el('btn-toggle-sidebar-list');
+  if (listToggle) {
+    listToggle.setAttribute('aria-expanded', String(!sidebarHidden));
+    listToggle.setAttribute('aria-label', sidebarHidden ? 'Show Sidebar' : 'Hide Sidebar');
+    listToggle.setAttribute('title', sidebarHidden ? 'Show Sidebar (⌘\\)' : 'Hide Sidebar (⌘\\)');
+  }
+
+  const detailToggle = el('btn-toggle-sidebar-detail');
+  if (detailToggle) {
+    if (state.view === 'notes') {
+      detailToggle.setAttribute('aria-expanded', String(!listHidden));
+      detailToggle.setAttribute('aria-label', listHidden ? 'Show Note List' : 'Hide Note List');
+      detailToggle.setAttribute('title', listHidden ? 'Show Note List (⇧⌘\\)' : 'Hide Note List (⇧⌘\\)');
+    } else {
+      detailToggle.setAttribute('aria-expanded', String(!sidebarHidden));
+      detailToggle.setAttribute('aria-label', sidebarHidden ? 'Show Sidebar' : 'Hide Sidebar');
+      detailToggle.setAttribute('title', sidebarHidden ? 'Show Sidebar (⌘\\)' : 'Hide Sidebar (⌘\\)');
+    }
+  }
 }
 
 function updateDetailToolbar() {
@@ -942,6 +1017,7 @@ function updateDetailToolbar() {
   const hasConflict = hasNote && Boolean(state.detail?.conflict);
   const root = el('app-root');
   if (root) root.dataset.editing = String(editing);
+  syncPaneToggleButtons();
 
   el('detail-mode-wrap').hidden = !hasNote || IS_STATIC || editing;
   el('btn-toggle-inspector').hidden = !hasNote;
@@ -1930,6 +2006,16 @@ function buildPaletteItems(query) {
       icon: ICONS.check,
       run: () => runSyncNow(),
     });
+    if (state.view === 'notes' && state.notes.length > 0) {
+      commands.push({
+        id: 'cmd-select-mode',
+        group: 'Commands',
+        label: state.selectionMode ? 'Exit Multi-Select Mode' : 'Select Notes (Batch Move / Trash)',
+        meta: 'Batch Edit',
+        icon: ICONS.check,
+        run: () => guardUnsaved(() => setSelectionMode(!state.selectionMode)),
+      });
+    }
   }
   if (state.detail && !IS_STATIC) {
     commands.push({
@@ -2592,14 +2678,42 @@ function bindEvents() {
     });
   });
 
-  // Sidebar collapse toggles
-  const toggleSidebar = () => {
+  // Progressive two-stage side panel toggles:
+  // 1) Middle list-pane button controls outer sidebar (3-col <-> 2-col)
+  // 2) Inner detail-pane button controls middle list-pane in Notes view (3/2-col <-> 1-col focus),
+  //    or outer sidebar in Graph / Vault / Trash views (2-col <-> 1-col)
+  const toggleOuterSidebar = () => {
     const root = el('app-root');
-    const hidden = root.dataset.sidebarHidden === 'true';
-    root.dataset.sidebarHidden = String(!hidden);
+    const nextHidden = root.dataset.sidebarHidden !== 'true';
+    root.dataset.sidebarHidden = String(nextHidden);
+    if (!nextHidden && root.dataset.listHidden === 'true') {
+      root.dataset.listHidden = 'false';
+    }
+    syncPaneToggleButtons();
   };
-  el('btn-toggle-sidebar-list').addEventListener('click', toggleSidebar);
-  el('btn-toggle-sidebar-detail').addEventListener('click', toggleSidebar);
+
+  const toggleMiddleListPane = () => {
+    const root = el('app-root');
+    if (state.view !== 'notes') {
+      toggleOuterSidebar();
+      return;
+    }
+    const listHidden = root.dataset.listHidden === 'true';
+    if (!listHidden) {
+      // Progressive collapse: remember sidebar state and collapse both outer & middle into 1-col focus
+      state.sidebarHiddenBeforeListCollapse = root.dataset.sidebarHidden === 'true';
+      root.dataset.listHidden = 'true';
+      root.dataset.sidebarHidden = 'true';
+    } else {
+      // Restore middle list pane and outer sidebar's prior state
+      root.dataset.listHidden = 'false';
+      root.dataset.sidebarHidden = String(Boolean(state.sidebarHiddenBeforeListCollapse));
+    }
+    syncPaneToggleButtons();
+  };
+
+  el('btn-toggle-sidebar-list').addEventListener('click', toggleOuterSidebar);
+  el('btn-toggle-sidebar-detail').addEventListener('click', toggleMiddleListPane);
 
   // Mobile back button
   el('btn-mobile-back').addEventListener('click', () => {
@@ -2983,7 +3097,8 @@ function bindEvents() {
 
     if (meta && e.key === '\\') {
       e.preventDefault();
-      toggleSidebar();
+      if (e.shiftKey) toggleMiddleListPane();
+      else toggleOuterSidebar();
       return;
     }
 

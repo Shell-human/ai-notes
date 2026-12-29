@@ -10,7 +10,7 @@
 <body>
   <a class="skip-link visually-hidden" href="#workspace-main">Skip to Content</a>
 
-  <div class="app" id="app-root" data-view="notes" data-mobile-detail="false" data-sidebar-hidden="false">
+  <div class="app" id="app-root" data-view="notes" data-mobile-detail="false" data-sidebar-hidden="false" data-list-hidden="false">
     <div class="split">
 
       <!-- Leading Liquid Glass Sidebar (regular widths >= 900px) -->
@@ -151,7 +151,13 @@
             <span class="t-footnote t-secondary list-count-label" id="list-count">0 notes</span>
             <button class="btn btn--plain btn--inline" id="btn-select-all" type="button" hidden>Select All</button>
             <div class="list-meta-actions">
-              <button class="btn btn--plain btn--inline" id="btn-toggle-select" type="button" hidden>Select</button>
+              <button class="btn btn--plain btn--inline select-trigger-btn" id="btn-toggle-select" type="button" title="Select multiple notes to move or delete (or ⌘/Shift-click rows)" hidden>
+                <svg class="select-trigger-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="10" cy="10" r="7"/>
+                  <path d="m7 10.2 2 2 4-4.2"/>
+                </svg>
+                <span>Select</span>
+              </button>
               <button class="btn btn--plain btn--inline btn--semibold" id="btn-done-select" type="button" hidden>Done</button>
             </div>
           </div>
@@ -182,10 +188,10 @@
                 <path d="m15 18-6-6 6-6"/>
               </svg>
             </button>
-            <button class="icon-btn sidebar-toggle-detail" id="btn-toggle-sidebar-detail" type="button" aria-label="Toggle Sidebar" title="Toggle Sidebar (⌘\)">
+            <button class="icon-btn sidebar-toggle-detail" id="btn-toggle-sidebar-detail" type="button" aria-label="Hide Note List" title="Hide Note List (⇧⌘\)" aria-expanded="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="16" rx="3"/>
-                <path d="M9 4v16"/>
+                <path d="M8 4v16M13 4v16"/>
               </svg>
             </button>
             <span class="t-headline toolbar-title" id="detail-toolbar-title">Notes</span>

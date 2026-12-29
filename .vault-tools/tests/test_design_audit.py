@@ -178,9 +178,11 @@ class TestAppleDesignAudit(unittest.TestCase):
             self.assertIn('autocomplete="off"', ta, f"Missing autocomplete=off on {ta}")
             self.assertIn('spellcheck="false"', ta, f"Missing spellcheck=false on {ta}")
 
-        # Graph proportion contract: 860px max column and 760/420 proportional aspect ratio
+        # Graph proportion contract & uniform toolbar height + progressive side-panel toggles
         self.assertIn("max-width: 860px", css)
         self.assertIn("aspect-ratio: 760 / 420", css)
+        self.assertIn("height: calc(60px + env(safe-area-inset-top))", css)
+        self.assertIn('data-list-hidden="false"', html)
 
 
 if __name__ == "__main__":
