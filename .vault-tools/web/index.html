@@ -96,6 +96,7 @@
               </svg>
             </button>
             <span class="t-headline toolbar-title desktop-only-list-title" id="list-heading">All Notes</span>
+            <span class="t-footnote t-secondary desktop-only-list-count" id="list-count">0</span>
           </div>
           <div class="toolbar-trailing">
             <button class="sync-pill-btn" id="btn-sync-list" type="button" data-sync-trigger aria-label="Sync Vault Now" title="Sync Vault Now">
@@ -116,6 +117,7 @@
         <div class="list-controls">
           <div class="mobile-large-title-wrap">
             <h1 class="t-large-title" id="mobile-list-heading">All Notes</h1>
+            <span class="t-footnote t-secondary" id="mobile-list-count">0 notes</span>
           </div>
 
           <div class="search-field-wrap">
@@ -139,26 +141,23 @@
             </button>
           </div>
 
-          <div class="list-filter-bar">
+          <div class="list-filter-bar" id="list-filter-bar">
             <div class="segmented" id="sort-segmented" role="group" aria-label="Sort notes">
               <button type="button" data-sort="updated" aria-pressed="true">Recent</button>
               <button type="button" data-sort="title" aria-pressed="false">Title</button>
               <button type="button" data-sort="links" aria-pressed="false">Linked</button>
             </div>
-          </div>
-
-          <div class="list-meta-row" id="list-meta-row">
-            <span class="t-footnote t-secondary list-count-label" id="list-count">0 notes</span>
-            <button class="btn btn--plain btn--inline" id="btn-select-all" type="button" hidden>Select All</button>
-            <div class="list-meta-actions">
-              <button class="btn btn--plain btn--inline select-trigger-btn" id="btn-toggle-select" type="button" title="Select multiple notes to move or delete (or ⌘/Shift-click rows)" hidden>
-                <svg class="select-trigger-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="10" cy="10" r="7"/>
-                  <path d="m7 10.2 2 2 4-4.2"/>
+            <button class="select-mode-btn" id="btn-toggle-select" type="button" aria-label="Select Notes" title="Select notes to move or trash (or ⌘/Shift-click)" hidden>
+              <span class="select-mode-face">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="10" cy="10" r="6.8"/>
+                  <path d="m7.1 10.2 2 2 3.9-4.1"/>
                 </svg>
-                <span>Select</span>
-              </button>
-              <button class="btn btn--plain btn--inline btn--semibold" id="btn-done-select" type="button" hidden>Done</button>
+              </span>
+            </button>
+            <div class="list-selection-bar" id="list-selection-bar" hidden>
+              <button class="btn btn--plain btn--inline" id="btn-select-all" type="button">Select All</button>
+              <button class="btn btn--plain btn--inline btn--semibold" id="btn-done-select" type="button">Done</button>
             </div>
           </div>
 

@@ -361,9 +361,9 @@ function updateBatchBar() {
   const moveBtn = el('btn-batch-move');
   const trashBtn = el('btn-batch-trash');
   const selectBtn = el('btn-toggle-select');
-  const doneBtn = el('btn-done-select');
+  const sortSeg = el('sort-segmented');
+  const selBar = el('list-selection-bar');
   const selectAllBtn = el('btn-select-all');
-  const listCount = el('list-count');
 
   const visiblePaths = state.notes.map((n) => n.path);
   // Prune any selected path that is no longer in the current filtered list
@@ -372,14 +372,14 @@ function updateBatchBar() {
   }
   const selCount = state.selectedPaths.size;
 
+  if (sortSeg) sortSeg.hidden = selecting;
   if (selectBtn) selectBtn.hidden = IS_STATIC || selecting || state.notes.length === 0;
-  if (doneBtn) doneBtn.hidden = !selecting;
+  if (selBar) selBar.hidden = !selecting;
   if (selectAllBtn) {
-    selectAllBtn.hidden = !selecting || state.notes.length === 0;
+    selectAllBtn.hidden = state.notes.length === 0;
     const allSelected = state.notes.length > 0 && selCount === state.notes.length;
     selectAllBtn.textContent = allSelected ? 'Deselect All' : 'Select All';
   }
-  if (listCount) listCount.hidden = selecting;
 
   if (bar) bar.hidden = !selecting;
   if (countLabel) countLabel.textContent = `${selCount} selected`;
@@ -826,7 +826,12 @@ function renderNoteList() {
   el('list-heading').textContent = heading;
   const mobileHeading = el('mobile-list-heading');
   if (mobileHeading) mobileHeading.textContent = heading;
-  el('list-count').textContent = `${state.notes.length} ${state.notes.length === 1 ? 'note' : 'notes'}`;
+  const countEl = el('list-count');
+  if (countEl) countEl.textContent = String(state.notes.length);
+  const mobileCount = el('mobile-list-count');
+  if (mobileCount) {
+    mobileCount.textContent = `${state.notes.length} ${state.notes.length === 1 ? 'note' : 'notes'}`;
+  }
 
   if (state.selectionMode && !state.notes.length) {
     state.selectionMode = false;
