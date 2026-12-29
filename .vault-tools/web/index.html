@@ -89,6 +89,17 @@
       <section class="list-pane" id="list-pane" data-selecting="false" aria-label="Note List">
         <header class="toolbar glass list-toolbar">
           <div class="toolbar-leading">
+            <button class="icon-btn mobile-only-control" id="btn-mobile-browse" type="button" aria-label="Browse Folders and Tags" title="Folders & Tags">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>
+              </svg>
+            </button>
+            <button class="icon-btn mobile-only-control" id="btn-open-palette-mobile" type="button" aria-label="Open Command Palette" title="Command Palette">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.5"/>
+                <path d="m13.2 13.2 3.3 3.3"/>
+              </svg>
+            </button>
             <button class="icon-btn sidebar-toggle-btn" id="btn-toggle-sidebar-list" type="button" aria-label="Toggle Sidebar" title="Toggle Sidebar (⌘\)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="16" rx="3"/>
@@ -309,7 +320,7 @@
               <p class="t-subhead t-secondary" id="trash-retention-copy">Notes stay here for 30 days before they are permanently deleted.</p>
             </div>
             <div class="vault-actions-row">
-              <button class="btn btn--plain btn--compact" id="btn-empty-trash" type="button" style="color:var(--red-text)" hidden>Empty Trash</button>
+              <button class="btn btn--plain btn--compact btn--danger-text" id="btn-empty-trash" type="button" hidden>Empty Trash</button>
             </div>
           </div>
           <div class="trash-content" id="trash-content"></div>
@@ -321,15 +332,15 @@
     <nav class="tabbar glass" id="tabbar" aria-label="Sections">
       <button class="tab" type="button" data-tab="notes" aria-current="page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M5 4h11a3 3 0 0 1 3 3v13l-4-2.5L11 20l-4-2.5L3 20V7a3 3 0 0 1 2-3z"/>
+          <path class="tab-fill-shape" d="M5 4h11a3 3 0 0 1 3 3v13l-4-2.5L11 20l-4-2.5L3 20V7a3 3 0 0 1 2-3z"/>
         </svg>
         <span>Notes</span>
       </button>
       <button class="tab" type="button" data-tab="inbox">
         <span class="tab-icon-wrap">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="tab-fill-shape" d="M5.5 5h13l1.5 8v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5z"/>
             <path d="M4 13h4l2 3h4l2-3h4"/>
-            <path d="M5.5 5h13l1.5 8v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5z"/>
           </svg>
           <span class="tab-badge" id="tab-inbox-badge" hidden>0</span>
         </span>
@@ -337,11 +348,11 @@
       </button>
       <button class="tab" type="button" data-tab="graph">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="2.75"/>
-          <circle cx="5" cy="6" r="2"/>
-          <circle cx="19" cy="7" r="2"/>
-          <circle cx="6" cy="18" r="2"/>
-          <circle cx="18.5" cy="17.5" r="2"/>
+          <circle class="tab-fill-shape" cx="12" cy="12" r="2.75"/>
+          <circle class="tab-fill-shape" cx="5" cy="6" r="2"/>
+          <circle class="tab-fill-shape" cx="19" cy="7" r="2"/>
+          <circle class="tab-fill-shape" cx="6" cy="18" r="2"/>
+          <circle class="tab-fill-shape" cx="18.5" cy="17.5" r="2"/>
           <path d="M9.8 10.2 6.6 7.5M14.3 10.5 17.3 8.3M9.9 13.9 7.4 16.5M14.2 13.8 17 16.1"/>
         </svg>
         <span>Graph</span>
@@ -349,8 +360,8 @@
       <button class="tab" type="button" data-tab="vault">
         <span class="tab-icon-wrap">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 3 4.5 6.2v5.3c0 4.6 3.2 8.8 7.5 9.8 4.3-1 7.5-5.2 7.5-9.8V6.2L12 3z"/>
-            <path d="m9 12 2 2 4-4"/>
+            <path class="tab-fill-shape" d="M12 3 4.5 6.2v5.3c0 4.6 3.2 8.8 7.5 9.8 4.3-1 7.5-5.2 7.5-9.8V6.2L12 3z"/>
+            <path class="tab-accent-check" d="m9 12 2 2 4-4"/>
           </svg>
           <span class="tab-badge" id="tab-vault-badge" hidden>0</span>
         </span>
@@ -403,7 +414,7 @@
       <div class="sheet-header">
         <button class="btn btn--plain" type="button" data-close-sheet>Cancel</button>
         <h2 class="t-headline" id="sheet-archive-title">Archive Note</h2>
-        <button class="btn btn--prominent btn--compact" type="submit" form="form-archive">Move Note</button>
+        <button class="btn btn--prominent btn--compact" type="submit" form="form-archive">Archive Note</button>
       </div>
       <form class="sheet-body" id="form-archive">
         <p class="t-subhead t-secondary" id="archive-note-desc"></p>
@@ -493,7 +504,7 @@
         <div class="note-meta-bar" id="trash-preview-meta"></div>
         <div class="markdown-body trash-preview-body" id="trash-preview-body"></div>
         <div class="trash-preview-footer" id="trash-preview-footer">
-          <button class="btn btn--plain btn--compact" id="btn-trash-preview-purge" type="button" style="color:var(--red-text)">Delete Permanently</button>
+          <button class="btn btn--plain btn--compact btn--danger-text" id="btn-trash-preview-purge" type="button">Delete Permanently</button>
         </div>
       </div>
     </section>
@@ -520,7 +531,7 @@
         <div class="sheet-confirm-actions">
           <button class="btn btn--prominent btn--block" id="btn-unsaved-save" type="button">Save Changes</button>
           <button class="btn btn--tinted btn--block" id="btn-unsaved-keep" type="button">Keep Editing</button>
-          <button class="btn btn--plain btn--block" id="btn-unsaved-discard" type="button" style="color:var(--red-text)">Discard Changes</button>
+          <button class="btn btn--plain btn--block btn--danger-text" id="btn-unsaved-discard" type="button">Discard Changes</button>
         </div>
       </div>
     </section>
@@ -568,6 +579,26 @@
         </label>
         <p class="form-error" id="batch-move-error" role="alert" hidden></p>
       </form>
+    </section>
+
+    <!-- Mobile Library & Tags Browse Sheet (size-class parity < 900px) -->
+    <section class="sheet" id="sheet-browse" role="dialog" aria-modal="true" aria-labelledby="sheet-browse-title" hidden>
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <button class="btn btn--plain" type="button" data-close-sheet>Close</button>
+        <h2 class="t-headline" id="sheet-browse-title">Library &amp; Tags</h2>
+        <span style="min-width:44px" aria-hidden="true"></span>
+      </div>
+      <div class="sheet-body">
+        <div>
+          <p class="list-section-header" style="padding-left:4px;margin-top:0">Folders</p>
+          <div class="list browse-list" id="browse-folders-list"></div>
+        </div>
+        <div>
+          <p class="list-section-header" style="padding-left:4px">Tags</p>
+          <div class="sidebar-tags" id="browse-tags-list"></div>
+        </div>
+      </div>
     </section>
 
     <!-- ⌘K Command Palette (Spotlight-style Fuzzy Search & Navigation) -->

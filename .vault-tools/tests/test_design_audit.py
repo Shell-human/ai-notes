@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pathlib
 import re
+import shutil
+import subprocess
 import unittest
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -11,6 +13,7 @@ WEB_DIR = TOOLS_DIR / "web"
 CSS_FILE = WEB_DIR / "styles" / "apple-notes.css"
 HTML_FILE = WEB_DIR / "index.html"
 APP_JS = WEB_DIR / "js" / "app.js"
+MD_JS = WEB_DIR / "js" / "markdown.js"
 
 
 def parse_color(value: str) -> tuple[float, float, float, float]:
@@ -98,6 +101,9 @@ class TestAppleDesignAudit(unittest.TestCase):
         for mode_name, v in (("light", light), ("dark", dark)):
             bg_grouped = parse_color(v["--bg-grouped"])
             bg_cell = parse_color(v["--bg-cell"])
+            bg_main = parse_color(v["--bg"])
+            surface_code = parse_color(v["--surface-code"])
+            mark_on_bg = composite(parse_color(v["--mark-bg"]), bg_main)
             fill2 = parse_color(v["--fill-2"])
             fill_on_cell = composite(fill2, bg_cell)
             fill_on_grouped = composite(fill2, bg_grouped)
@@ -108,15 +114,22 @@ class TestAppleDesignAudit(unittest.TestCase):
 
             pairs = [
                 ("label / bg-grouped", composite(parse_color(v["--label"]), bg_grouped), bg_grouped),
+                ("label / mark highlight", composite(parse_color(v["--label"]), mark_on_bg), mark_on_bg),
                 ("label-2 / bg-cell", composite(parse_color(v["--label-2"]), bg_cell), bg_cell),
                 ("label-2 / bg-grouped", composite(parse_color(v["--label-2"]), bg_grouped), bg_grouped),
+                ("label-2 / surface-code (blockquote)", composite(parse_color(v["--label-2"]), surface_code), surface_code),
                 ("label-2 / glass sidebar footer", composite(parse_color(v["--label-2"]), glass_on_grouped), glass_on_grouped),
                 ("placeholder / field", composite(parse_color(v["--placeholder"]), fill_on_grouped), fill_on_grouped),
                 ("white / accent-fill", white, composite(parse_color(v["--accent-fill"]), white)),
                 ("accent-text / fill-2 on cell", composite(parse_color(v["--accent-text"]), fill_on_cell), fill_on_cell),
                 ("accent-text / sync pill on glass", composite(parse_color(v["--accent-text"]), fill_on_glass), fill_on_glass),
                 ("accent-text / sync pill hover", composite(parse_color(v["--accent-text"]), sel_on_glass), sel_on_glass),
-                ("accent-text / bg-cell", composite(parse_color(v["--accent-text"]), bg_cell), bg_cell),
+                ("accent-text / bg-cell (blockquote wikilink)", composite(parse_color(v["--accent-text"]), bg_cell), bg_cell),
+                ("accent-text / surface-code (callout info)", composite(parse_color(v["--accent-text"]), surface_code), surface_code),
+                ("green-text / surface-code (callout tip)", composite(parse_color(v["--green-text"]), surface_code), surface_code),
+                ("orange-text / surface-code (callout warn)", composite(parse_color(v["--orange-text"]), surface_code), surface_code),
+                ("red-text / surface-code (callout danger)", composite(parse_color(v["--red-text"]), surface_code), surface_code),
+                ("red-text / bg-cell (selected row conflict pill)", composite(parse_color(v["--red-text"]), bg_cell), bg_cell),
                 ("white / red-fill", white, composite(parse_color(v["--red-fill"]), white)),
                 ("green-text / fill-2 on cell", composite(parse_color(v["--green-text"]), fill_on_cell), fill_on_cell),
                 ("orange-text / fill-2 on cell", composite(parse_color(v["--orange-text"]), fill_on_cell), fill_on_cell),
@@ -178,11 +191,131 @@ class TestAppleDesignAudit(unittest.TestCase):
             self.assertIn('autocomplete="off"', ta, f"Missing autocomplete=off on {ta}")
             self.assertIn('spellcheck="false"', ta, f"Missing spellcheck=false on {ta}")
 
-        # Graph proportion contract & uniform toolbar height + progressive side-panel toggles
+        # Graph proportion contract, elastic 60px toolbar height, modal focus trap & mobile browse parity
         self.assertIn("max-width: 860px", css)
         self.assertIn("aspect-ratio: 760 / 420", css)
-        self.assertIn("height: calc(60px + env(safe-area-inset-top))", css)
+        self.assertIn("min-height: calc(3.75rem + env(safe-area-inset-top))", css)
         self.assertIn('data-list-hidden="false"', html)
+        self.assertIn('id="sheet-browse"', html)
+        self.assertIn('id="btn-mobile-browse"', html)
+        self.assertIn("appRoot.inert = true", js)
+        self.assertIn("aria-multiselectable", js)
+
+    def test_markdown_renderer_edge_cases(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        script = r"""
+import assert from 'node:assert/strict';
+import { renderMarkdown, slugifyHeading } from './markdown.js';
+
+const lookup = new Map([['Target Note', '10-notes/Target-Note.md']]);
+
+// 1. Inline styles, nested emphasis, underscore word-safety, multi-backtick code, highlight
+const inlineHtml = renderMarkdown(
+  'Text **bold**, *it*, _under_, snake_case_var, ***bi***, **nested *it* bold**, **nested *italic inside bold***, ==hi==, ~~del~~, ``a `tick` b``.',
+  lookup
+);
+assert.match(inlineHtml, /<strong>bold<\/strong>/);
+assert.match(inlineHtml, /<em>it<\/em>/);
+assert.match(inlineHtml, /<em>under<\/em>/);
+assert.ok(inlineHtml.includes('snake_case_var'), 'snake_case must not be italicized');
+assert.match(inlineHtml, /<strong><em>bi<\/em><\/strong>/);
+assert.match(inlineHtml, /<strong>nested <em>it<\/em> bold<\/strong>/);
+assert.match(inlineHtml, /<strong>nested <em>italic inside bold<\/em><\/strong>/);
+assert.match(inlineHtml, /<mark>hi<\/mark>/);
+assert.match(inlineHtml, /<del>del<\/del>/);
+assert.ok(inlineHtml.includes('<code>a `tick` b</code>'));
+
+// 2. Links, balanced parens, same-page anchor, wikilink heading, escaped wikilink, images, XSS & HTML comments
+const linksHtml = renderMarkdown([
+  '<!-- hidden comment -->',
+  '[Wiki](https://en.wikipedia.org/wiki/Foo_(bar))',
+  '[Evil](javascript:alert(1))',
+  '[Jump](#deep-section)',
+  '[[Target Note#Deep Section]] and \\[[Not A Link]]',
+  '![Alt text](/attachments/sample.png)',
+  '![[sample.png|240]]',
+  '<script>window.__xss=1</script> <img src=x onerror=alert(1)>',
+].join('\n\n'), lookup);
+assert.ok(!linksHtml.includes('hidden comment'));
+assert.ok(linksHtml.includes('href="https://en.wikipedia.org/wiki/Foo_(bar)"'));
+assert.ok(!linksHtml.includes('javascript:'), 'javascript URL must be blocked');
+assert.ok(!linksHtml.includes('</a>)'), 'balanced parens must not leak trailing )');
+assert.ok(linksHtml.includes('href="#deep-section" class="md-anchor-link"') && !linksHtml.includes('href="#deep-section" target="_blank"'));
+assert.ok(linksHtml.includes('data-target-heading="Deep Section"'));
+assert.ok(linksHtml.includes('[[Not A Link]]') && !linksHtml.includes('data-wikilink="Not A Link"'));
+assert.ok(linksHtml.includes('<figure class="note-figure"><img src="/attachments/sample.png" alt="Alt text"'));
+assert.ok(linksHtml.includes('max-width:min(100%, 240px)'));
+assert.ok(!linksHtml.includes('<script>') && !linksHtml.includes('<img src=x') && linksHtml.includes('&lt;script&gt;'));
+
+// 3. Recursive nested lists & task lists
+const listHtml = renderMarkdown([
+  '- L1',
+  '  - L2',
+  '    - L3',
+  '  1. Mixed OL',
+  '',
+  '- [x] Done',
+  '- [ ] Todo',
+].join('\n'), lookup);
+assert.ok(listHtml.includes('<ul><li>L1\n<ul><li>L2\n<ul><li>L3</li></ul></li></ul>\n<ol><li>Mixed OL</li></ol></li>'));
+assert.ok(listHtml.includes('class="task-list"') && listHtml.includes('task-box--checked'));
+
+// 4. Recursive blockquotes & Obsidian Callouts
+const quoteHtml = renderMarkdown([
+  '> Para 1',
+  '>',
+  '> Para 2',
+  '> > Nested quote',
+  '> - Inner bullet',
+  '',
+  '> [!WARNING] Watch Out',
+  '> Careful **here**.',
+].join('\n'), lookup);
+assert.ok(quoteHtml.includes('<blockquote><p>Para 1</p>\n<p>Para 2</p>\n<blockquote><p>Nested quote</p></blockquote>\n<ul><li>Inner bullet</li></ul></blockquote>'));
+assert.ok(quoteHtml.includes('<aside class="callout callout--warn">') && quoteHtml.includes('Watch Out'));
+
+// 5. GFM Table: scroll wrapper, alignment, pipe inside code & escaped pipe
+const tableHtml = renderMarkdown([
+  '| Name | Center | Right | Code | Status |',
+  '| :--- | :---: | ---: | :--- | :--- |',
+  '| Merge | Yes | 100% | `a | b` | OK |',
+  '| Esc | Mid | 2 | foo \\| bar | Pass |',
+].join('\n'), lookup);
+assert.ok(tableHtml.includes('<div class="table-wrap"'));
+assert.ok(tableHtml.includes('style="text-align:center"') && tableHtml.includes('style="text-align:right"'));
+assert.equal((tableHtml.match(/<th\b/g) || []).length, 5);
+assert.equal((tableHtml.match(/<td\b/g) || []).length, 10, 'Each of 2 rows must have exactly 5 td cells');
+
+// 6. Headings slug IDs (including CJK), 4-backtick nested fence, paragraph followed directly by HR
+const miscHtml = renderMarkdown([
+  '## Deep Section',
+  '## 中文 标题',
+  '````markdown',
+  '```js',
+  'const x = 1;',
+  '```',
+  '````',
+  'Paragraph right before rule',
+  '---',
+  'After rule',
+].join('\n'), lookup);
+assert.ok(miscHtml.includes('<h2 id="deep-section">Deep Section</h2>'));
+assert.equal(slugifyHeading('中文 标题'), '中文-标题');
+assert.ok(miscHtml.includes('<h2 id="中文-标题">中文 标题</h2>'));
+assert.ok(miscHtml.includes('code-copy-btn') && miscHtml.includes('const x = 1;'));
+assert.ok(miscHtml.includes('<p>Paragraph right before rule</p>\n<hr>\n<p>After rule</p>'));
+console.log('markdown.js tests OK');
+"""
+        proc = subprocess.run(
+            [node, "--input-type=module", "-e", script],
+            cwd=MD_JS.parent,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

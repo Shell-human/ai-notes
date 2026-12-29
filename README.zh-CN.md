@@ -143,7 +143,7 @@ ai-notes/
 │   ├── web/           Apple HIG & Liquid Glass Web 视图
 │   ├── commit.sh      工程级提交流水线：校验 -> 冲突门禁 -> manifest -> git commit
 │   ├── export.sh      全量打包备份（含 Git 历史）+ 归档自检 + SHA-256 校验和
-│   └── tests/         34 项单元、三路合并、批量操作、API、安全与 WCAG 对比度自动化测试
+│   └── tests/         35 项单元、三路合并、批量操作、Markdown 渲染、API、安全与 WCAG 对比度自动化测试
 ├── ARCHITECTURE.md    系统架构文档：同步语义、冲突矩阵与规范（不计入用户笔记）
 └── INDEX.md           系统地图文档（不计入用户笔记）
 ```
@@ -167,7 +167,7 @@ Web 视图严格遵循 [`dickwu/apple-design-skill`](https://github.com/dickwu/a
 ## 测试与备份
 
 ```bash
-# 运行全部 34 项测试（解析、索引、三路合并、回收站、改名、批量操作、附件、API、安全与 WCAG 审计）
+# 运行全部 35 项测试（解析、索引、三路合并、回收站、改名、批量操作、Markdown 渲染、附件、API、安全与 WCAG 审计）
 python3 .vault-tools/tests/test_vault.py
 
 # 工程级提交流水线（严格校验 -> 冲突门禁 -> 刷新 manifest -> git commit）

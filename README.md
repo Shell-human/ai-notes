@@ -143,7 +143,7 @@ ai-notes/
 │   ├── web/           Apple HIG & Liquid Glass web view
 │   ├── commit.sh      Pipeline: validate -> conflict gate -> manifest -> git commit
 │   ├── export.sh      Verified tar.gz backup (incl. Git history) + SHA-256 checksum
-│   └── tests/         34 unit, merge, API, security, and WCAG contrast audit tests
+│   └── tests/         35 unit, merge, API, Markdown, security, and WCAG contrast audit tests
 ├── ARCHITECTURE.md    System doc: sync semantics, conflict matrix, and design specs (excluded from user notes)
 └── INDEX.md           System doc: vault map (excluded from user notes)
 ```
@@ -167,7 +167,7 @@ The built-in web view follows Apple Human Interface Guidelines via [`dickwu/appl
 ## Testing & Backup
 
 ```bash
-# Run all 34 unit, three-way merge, trash, rename, batch, API, security & WCAG audit tests
+# Run all 35 unit, three-way merge, trash, rename, batch, Markdown, API, security & WCAG audit tests
 python3 .vault-tools/tests/test_vault.py
 
 # Engineering commit pipeline (validate -> conflict check -> manifest -> git commit)

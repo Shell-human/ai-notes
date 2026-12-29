@@ -4,7 +4,7 @@
  * and standalone static snapshot export mode (window.__AI_NOTES_SNAPSHOT__).
  */
 
-import { escapeHtml, renderMarkdown } from './markdown.js';
+import { escapeHtml, renderMarkdown, slugifyHeading } from './markdown.js';
 import { renderNeighborGraph } from './graph.js';
 
 const ICONS = {
@@ -59,6 +59,8 @@ const state = {
   pendingPurge: null,
   activeConflict: null,
   statusTimer: null,
+  lastFocusedBeforeSheet: null,
+  headerTitleObserver: null,
   syncing: false,
   selectionMode: false,
   selectedPaths: new Set(),
@@ -448,16 +450,33 @@ function showStatus(message, tone = 'ok', action = null) {
   banner.hidden = false;
   if (action) {
     el('btn-status-action')?.addEventListener('click', () => {
+      clearTimeout(state.statusTimer);
       banner.hidden = true;
       action.onClick();
     });
   }
   el('btn-dismiss-status')?.addEventListener('click', () => {
+    clearTimeout(state.statusTimer);
     banner.hidden = true;
   });
-  state.statusTimer = setTimeout(() => {
-    banner.hidden = true;
-  }, action ? 8000 : 5500);
+
+  // Pause auto-dismiss while pointer hovers or keyboard focus is inside banner (accessibility.md > Cognitive)
+  const startTimer = (ms) => {
+    clearTimeout(state.statusTimer);
+    state.statusTimer = setTimeout(() => {
+      banner.hidden = true;
+    }, ms);
+  };
+  const baseMs = action ? 14000 : 6000;
+  banner.onmouseenter = () => clearTimeout(state.statusTimer);
+  banner.onfocusin = () => clearTimeout(state.statusTimer);
+  banner.onmouseleave = () => {
+    if (!banner.hidden && !banner.contains(document.activeElement)) startTimer(6000);
+  };
+  banner.onfocusout = (e) => {
+    if (!banner.hidden && !banner.contains(e.relatedTarget)) startTimer(6000);
+  };
+  startTimer(baseMs);
 }
 
 /* ---------- Fuzzy Matching Helper ---------- */
@@ -886,6 +905,7 @@ function renderNoteList() {
   }
 
   const selecting = state.selectionMode && !IS_STATIC;
+  listEl.setAttribute('aria-multiselectable', String(selecting));
   listEl.innerHTML = `
     <div class="list ${selecting ? 'list--selecting' : ''}">
       ${state.notes
@@ -903,9 +923,9 @@ function renderNoteList() {
             <button
               type="button"
               class="list-row note-row ${selecting ? 'note-row--selectable' : ''}"
-              role="${selecting ? 'checkbox' : 'option'}"
+              role="option"
               data-path="${escapeHtml(n.path)}"
-              aria-${selecting ? 'checked' : 'selected'}="${isPicked ? 'true' : 'false'}"
+              aria-selected="${isPicked ? 'true' : 'false'}"
             >
               ${checkHtml}
               <div class="note-row-body">
@@ -1049,16 +1069,22 @@ function updateDetailToolbar() {
     mobileNew.hidden = IS_STATIC || state.selectionMode;
   }
 
+  const titleEl = el('detail-toolbar-title');
   if (state.view === 'graph') {
-    el('detail-toolbar-title').textContent = 'Neighbor Graph';
+    titleEl.textContent = 'Neighbor Graph';
+    titleEl.classList.remove('toolbar-title--faded');
   } else if (state.view === 'vault') {
-    el('detail-toolbar-title').textContent = 'Vault Health';
+    titleEl.textContent = 'Vault Health';
+    titleEl.classList.remove('toolbar-title--faded');
   } else if (state.view === 'trash') {
-    el('detail-toolbar-title').textContent = 'Recently Deleted';
+    titleEl.textContent = 'Recently Deleted';
+    titleEl.classList.remove('toolbar-title--faded');
   } else if (hasNote) {
-    el('detail-toolbar-title').textContent = state.detail.note.title;
+    titleEl.textContent = state.detail.note.title;
+    if (editing) titleEl.classList.remove('toolbar-title--faded');
   } else {
-    el('detail-toolbar-title').textContent = folderLabel(state.folder);
+    titleEl.textContent = folderLabel(state.folder);
+    titleEl.classList.remove('toolbar-title--faded');
   }
 
   document.querySelectorAll('#mode-segmented button').forEach((b) => {
@@ -1374,10 +1400,10 @@ function renderNoteDetail() {
       ? (state.query.trim()
           ? 'Try another search query or clear your active filter.'
           : isFreshVault
-            ? 'Your notes live as plain Markdown files on disk. Press N or click New Note to begin.'
+            ? 'Your notes live as plain Markdown files on disk. Press N or choose New Note to begin.'
             : state.folder === '00-inbox'
               ? 'New ideas captured here can be archived into Notes, Projects, or People.'
-              : 'Use New Note in the toolbar to start writing with frontmatter and [[wikilinks]].')
+              : 'Choose New Note in the toolbar to start writing with frontmatter and [[wikilinks]].')
       : 'Choose a note from the list to read its content, follow [[wikilinks]], or inspect backlinks.';
     const shortcutHints = IS_STATIC
       ? ''
@@ -1620,13 +1646,17 @@ function renderNoteDetail() {
     btn.addEventListener('click', () => {
       const targetPath = btn.dataset.targetPath;
       const targetTitle = btn.dataset.wikilink;
+      const targetHeading = btn.dataset.targetHeading || '';
       if (targetPath) {
-        openNote(targetPath, true);
-      } else if (!IS_STATIC) {
+        openNote(targetPath, true, targetHeading);
+      } else if (targetTitle && !IS_STATIC) {
         openNewNoteSheet({ title: targetTitle, folder: '10-notes' });
       }
     });
   });
+
+  wireMarkdownInteractions(container);
+  observeNoteHeaderForToolbarTitle();
 
   container.querySelectorAll('[data-inline-tag]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1947,6 +1977,7 @@ async function openTrashPreviewSheet(trashId) {
       <span class="status-pill ${pillCls}">${ICONS.clock}${escapeHtml(daysText)}</span>
     `;
     el('trash-preview-body').innerHTML = renderMarkdown(detail.body, state.allNotesLookup, STATIC_SNAPSHOT?.attachments || null);
+    wireMarkdownInteractions(el('trash-preview-body'));
     el('btn-trash-preview-restore').hidden = IS_STATIC;
     el('trash-preview-footer').hidden = IS_STATIC;
     openSheet('sheet-trash-preview');
@@ -2197,7 +2228,115 @@ function executePaletteItem(index) {
 
 /* ---------- Navigation & State Actions ---------- */
 
-async function openNote(relPath, activateMobileDetail = false) {
+function scrollToHeading(headingOrSlug) {
+  if (!headingOrSlug) return;
+  const body = el('markdown-body');
+  if (!body) return;
+  const raw = String(headingOrSlug).replace(/^#/, '');
+  const candidates = [raw, slugifyHeading(raw)];
+  let target = null;
+  for (const id of candidates) {
+    if (!id) continue;
+    const found = body.querySelector(`[id="${CSS.escape(id)}"]`);
+    if (found) {
+      target = found;
+      break;
+    }
+  }
+  if (target) {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+  }
+}
+
+function wireMarkdownInteractions(container) {
+  if (!container) return;
+
+  // Same-note anchor links (#heading or [[#Heading]]) scroll cleanly in-page
+  container.querySelectorAll('a.md-anchor-link').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      const heading = link.dataset.targetHeading || link.getAttribute('href') || '';
+      scrollToHeading(heading);
+    });
+  });
+
+  // Code block Copy buttons
+  container.querySelectorAll('.code-copy-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const codeEl = btn.closest('.code-block')?.querySelector('pre code');
+      const text = codeEl?.textContent || '';
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        btn.textContent = 'Copied';
+        setTimeout(() => {
+          btn.textContent = 'Copy';
+        }, 1600);
+      } catch {
+        showStatus('Unable to copy code block.', 'error');
+      }
+    });
+  });
+
+  // Graceful missing-image placeholder (CSP-safe JS listener instead of inline onerror)
+  container.querySelectorAll('.note-figure img, .inline-image-wrap img').forEach((img) => {
+    const replaceWithPlaceholder = () => {
+      if (img.dataset.placeholderApplied === 'true') return;
+      img.dataset.placeholderApplied = 'true';
+      const name = img.dataset.fallbackName || img.alt || 'image';
+      const box = document.createElement('span');
+      box.className = 'image-missing-placeholder';
+      box.setAttribute('role', 'img');
+      box.setAttribute('aria-label', `Image unavailable: ${name}`);
+      box.innerHTML = `${ICONS.image}<span>Image unavailable: ${escapeHtml(name)}</span>`;
+      img.replaceWith(box);
+    };
+    img.addEventListener('error', replaceWithPlaceholder);
+    if (img.complete && img.naturalWidth === 0) {
+      replaceWithPlaceholder();
+    }
+  });
+}
+
+function observeNoteHeaderForToolbarTitle() {
+  if (state.headerTitleObserver) {
+    state.headerTitleObserver.disconnect();
+    state.headerTitleObserver = null;
+  }
+  const titleEl = el('detail-toolbar-title');
+  if (!titleEl) return;
+
+  const header = el('note-column')?.querySelector('.note-header');
+  if (state.view !== 'notes' || state.mode === 'edit' || !header || typeof IntersectionObserver === 'undefined') {
+    titleEl.classList.remove('toolbar-title--faded');
+    return;
+  }
+
+  // Hide duplicate toolbar title while the 34pt H1 sits directly below; fade in on scroll (toolbars.md > Titles)
+  const rootScroll = window.innerWidth >= 900 ? el('workspace-main') : null;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const visible = entries[0]?.isIntersecting ?? true;
+      titleEl.classList.toggle('toolbar-title--faded', visible);
+    },
+    { root: rootScroll, threshold: 0.1 }
+  );
+  observer.observe(header);
+  state.headerTitleObserver = observer;
+}
+
+async function openNote(relPath, activateMobileDetail = false, targetHeading = '') {
   try {
     state.selectedPath = relPath;
     state.mode = 'read';
@@ -2217,8 +2356,12 @@ async function openNote(relPath, activateMobileDetail = false) {
     renderNoteList();
     renderNoteDetail();
     const workspace = el('workspace-main');
-    if (workspace) workspace.scrollTop = 0;
-    window.scrollTo(0, 0);
+    if (targetHeading) {
+      scrollToHeading(targetHeading);
+    } else {
+      if (workspace) workspace.scrollTop = 0;
+      window.scrollTo(0, 0);
+    }
   } catch (err) {
     showStatus(err.message || 'Unable to open note', 'error');
   }
@@ -2356,24 +2499,149 @@ async function refreshView() {
   }
 }
 
-/* ---------- Modal Sheets ---------- */
+/* ---------- Modal Sheets (Accessible Focus Trap, Inert Background & Focus Restore) ---------- */
 
-function closeSheets() {
-  state.palette.open = false;
-  el('sheet-backdrop').hidden = true;
-  document.querySelectorAll('#sheet-backdrop .sheet').forEach((s) => {
-    s.hidden = true;
+function getActiveSheet() {
+  const backdrop = el('sheet-backdrop');
+  if (!backdrop || backdrop.hidden) return null;
+  return backdrop.querySelector('.sheet:not([hidden])');
+}
+
+function getFocusableElements(container) {
+  if (!container) return [];
+  const selector = 'a[href], button:not([disabled]):not([hidden]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  return Array.from(container.querySelectorAll(selector)).filter((node) => {
+    if (node.closest('[hidden]')) return false;
+    const style = window.getComputedStyle(node);
+    return style.display !== 'none' && style.visibility !== 'hidden';
   });
 }
 
+function closeSheets() {
+  state.palette.open = false;
+  const backdrop = el('sheet-backdrop');
+  const wasOpen = backdrop && !backdrop.hidden;
+  if (backdrop) backdrop.hidden = true;
+  document.querySelectorAll('#sheet-backdrop .sheet').forEach((s) => {
+    s.hidden = true;
+  });
+  const appRoot = el('app-root');
+  if (appRoot) {
+    appRoot.inert = false;
+    appRoot.removeAttribute('aria-hidden');
+  }
+  if (wasOpen && state.lastFocusedBeforeSheet) {
+    const prev = state.lastFocusedBeforeSheet;
+    state.lastFocusedBeforeSheet = null;
+    if (prev.isConnected && typeof prev.focus === 'function') {
+      prev.focus();
+    }
+  }
+}
+
 function openSheet(sheetId) {
-  closeSheets();
-  el('sheet-backdrop').hidden = false;
+  const backdrop = el('sheet-backdrop');
+  const alreadyOpen = backdrop && !backdrop.hidden;
+  if (!alreadyOpen && document.activeElement && !backdrop?.contains(document.activeElement)) {
+    state.lastFocusedBeforeSheet = document.activeElement;
+  }
+  document.querySelectorAll('#sheet-backdrop .sheet').forEach((s) => {
+    s.hidden = true;
+  });
+  state.palette.open = sheetId === 'sheet-palette';
+  if (backdrop) backdrop.hidden = false;
   const sheet = el(sheetId);
   sheet.hidden = false;
-  if (sheetId === 'sheet-palette') state.palette.open = true;
-  const firstInput = sheet.querySelector('input, textarea, select, button');
-  firstInput?.focus();
+  const appRoot = el('app-root');
+  if (appRoot) {
+    appRoot.inert = true;
+    appRoot.setAttribute('aria-hidden', 'true');
+  }
+  const focusables = getFocusableElements(sheet);
+  const preferred = sheet.querySelector('input:not([type="hidden"]), textarea, select') || focusables[0];
+  preferred?.focus();
+}
+
+function openBrowseSheet() {
+  const v = state.vault;
+  if (!v) return;
+  const foldersList = el('browse-folders-list');
+  const tagsList = el('browse-tags-list');
+  const items = [
+    { key: '__all__', label: 'All Notes', count: v.note_count },
+    ...(v.folders || []),
+  ];
+
+  foldersList.innerHTML = [
+    ...items.map((f) => {
+      const current = state.view === 'notes' && state.folder === f.key && !state.tag;
+      return `
+        <button type="button" class="list-row" data-browse-folder="${escapeHtml(f.key)}" ${current ? 'aria-current="page"' : ''}>
+          <span class="palette-item-left">${folderIcon(f.key)}<span>${escapeHtml(f.label)}</span></span>
+          <span class="t-footnote t-secondary">${f.count}</span>
+        </button>
+      `;
+    }),
+    `<button type="button" class="list-row" data-browse-nav="trash">
+      <span class="palette-item-left">${ICONS.trash}<span>Recently Deleted</span></span>
+      <span class="t-footnote t-secondary">${v.trash_count || 0}</span>
+    </button>`,
+  ].join('');
+
+  foldersList.querySelectorAll('[data-browse-folder]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetFolder = btn.dataset.browseFolder;
+      closeSheets();
+      guardUnsaved(() => {
+        state.view = 'notes';
+        state.folder = targetFolder;
+        state.tag = null;
+        state.mode = 'read';
+        el('app-root').dataset.mobileDetail = 'false';
+        refreshView();
+      });
+    });
+  });
+
+  foldersList.querySelectorAll('[data-browse-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nav = btn.dataset.browseNav;
+      closeSheets();
+      guardUnsaved(() => {
+        state.view = nav;
+        state.mode = 'read';
+        refreshView();
+      });
+    });
+  });
+
+  const tags = v.tags || [];
+  if (!tags.length) {
+    tagsList.innerHTML = '<span class="t-footnote t-secondary">No tags yet</span>';
+  } else {
+    tagsList.innerHTML = tags
+      .map((t) => {
+        const active = state.view === 'notes' && state.tag === t.name;
+        return `<button type="button" class="chip chip-touch ${active ? 'chip--active' : ''}" data-browse-tag="${escapeHtml(t.name)}">#${escapeHtml(t.name)} <span>${t.count}</span></button>`;
+      })
+      .join('');
+    tagsList.querySelectorAll('[data-browse-tag]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTag = btn.dataset.browseTag;
+        closeSheets();
+        guardUnsaved(() => {
+          state.view = 'notes';
+          state.folder = '__all__';
+          state.tag = state.tag === nextTag ? null : nextTag;
+          state.mode = 'read';
+          el('app-root').dataset.mobileDetail = 'false';
+          refreshView();
+        });
+      });
+    });
+  }
+
+  openSheet('sheet-browse');
 }
 
 function openNewNoteSheet(prefill = {}) {
@@ -2621,8 +2889,10 @@ function bindEvents() {
     e.target.value = '';
   });
 
-  // Command Palette trigger & keyboard navigation
+  // Command Palette trigger (desktop sidebar + mobile list toolbar) & Mobile Library/Tags Browse
   el('btn-open-palette')?.addEventListener('click', () => openCommandPalette());
+  el('btn-open-palette-mobile')?.addEventListener('click', () => openCommandPalette());
+  el('btn-mobile-browse')?.addEventListener('click', () => openBrowseSheet());
   const paletteInput = el('palette-input');
   paletteInput.addEventListener('input', () => {
     state.palette.query = paletteInput.value;
@@ -3072,8 +3342,27 @@ function bindEvents() {
   el('btn-keep-view').addEventListener('click', () => resolveActiveConflict('view'));
   el('btn-resolve-merged').addEventListener('click', () => resolveActiveConflict('merged'));
 
-  // Keyboard shortcuts (keyboards.md)
+  // Keyboard shortcuts & modal focus trap (keyboards.md, accessibility.md)
   document.addEventListener('keydown', (e) => {
+    const activeSheet = getActiveSheet();
+    if (activeSheet && e.key === 'Tab') {
+      const focusables = getFocusableElements(activeSheet);
+      if (focusables.length) {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !activeSheet.contains(document.activeElement))) {
+          e.preventDefault();
+          last.focus();
+          return;
+        }
+        if (!e.shiftKey && (document.activeElement === last || !activeSheet.contains(document.activeElement))) {
+          e.preventDefault();
+          first.focus();
+          return;
+        }
+      }
+    }
+
     const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || '');
     const meta = e.metaKey || e.ctrlKey;
 
