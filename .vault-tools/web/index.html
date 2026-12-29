@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="AI Notes — local-first Markdown knowledge vault with three-way merge sync.">
+  <title>AI Notes</title>
+  <link rel="stylesheet" href="/styles/apple-notes.css">
+</head>
+<body>
+  <a class="skip-link visually-hidden" href="#workspace-main">Skip to Content</a>
+
+  <div class="app" id="app-root" data-view="notes" data-mobile-detail="false" data-sidebar-hidden="false">
+    <div class="split">
+
+      <!-- Leading Liquid Glass Sidebar (regular widths >= 900px) -->
+      <aside class="sidebar glass" id="sidebar" aria-label="Library Navigation">
+        <div class="sidebar-brand">
+          <span class="sidebar-brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 4h11a3 3 0 0 1 3 3v13l-4-2.5L11 20l-4-2.5L3 20V7a3 3 0 0 1 2-3z"/>
+              <path d="M8 9h7M8 13h5"/>
+            </svg>
+          </span>
+          <div class="sidebar-brand-text">
+            <span class="t-headline" id="vault-title">AI Notes</span>
+            <span class="t-caption-1 t-secondary" id="vault-subtitle">Local Vault</span>
+          </div>
+        </div>
+
+        <p class="sidebar-section-label">Library</p>
+        <nav class="sidebar-group" id="sidebar-folders" aria-label="Folders"></nav>
+
+        <p class="sidebar-section-label">Explore</p>
+        <nav class="sidebar-group" aria-label="Views">
+          <button class="sidebar-item" type="button" data-nav="graph">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="2.75"/>
+              <circle cx="5" cy="6" r="2"/>
+              <circle cx="19" cy="7" r="2"/>
+              <circle cx="6" cy="18" r="2"/>
+              <circle cx="18.5" cy="17.5" r="2"/>
+              <path d="M9.8 10.2 6.6 7.5M14.3 10.5 17.3 8.3M9.9 13.9 7.4 16.5M14.2 13.8 17 16.1"/>
+            </svg>
+            <span class="sidebar-item-label">Graph</span>
+          </button>
+          <button class="sidebar-item" type="button" data-nav="vault">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 4.5 6.2v5.3c0 4.6 3.2 8.8 7.5 9.8 4.3-1 7.5-5.2 7.5-9.8V6.2L12 3z"/>
+              <path d="m9 12 2 2 4-4"/>
+            </svg>
+            <span class="sidebar-item-label">Vault Health</span>
+            <span class="sidebar-badge" id="sidebar-health-badge" hidden>0</span>
+          </button>
+        </nav>
+
+        <details class="sidebar-disclosure" id="sidebar-tags-disclosure" open>
+          <summary class="sidebar-section-label sidebar-disclosure-summary">
+            <span>Tags</span>
+            <svg class="disclosure-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m7 5 5 5-5 5"/>
+            </svg>
+          </summary>
+          <div class="sidebar-tags" id="sidebar-tags"></div>
+        </details>
+      </aside>
+
+      <!-- Middle Note List Pane -->
+      <section class="list-pane" id="list-pane" aria-label="Note List">
+        <header class="toolbar glass list-toolbar">
+          <div class="toolbar-leading">
+            <button class="icon-btn sidebar-toggle-btn" id="btn-toggle-sidebar-list" type="button" aria-label="Toggle Sidebar" title="Toggle Sidebar (⌘\)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="3"/>
+                <path d="M9 4v16"/>
+              </svg>
+            </button>
+            <h1 class="t-headline toolbar-title" id="list-heading">All Notes</h1>
+          </div>
+          <div class="toolbar-trailing">
+            <span class="t-footnote t-secondary list-count-label" id="list-count">0 notes</span>
+            <button class="btn btn--prominent btn--compact mobile-only-new" id="btn-new-mobile" type="button">New Note</button>
+          </div>
+        </header>
+
+        <div class="list-controls">
+          <div class="search-field-wrap">
+            <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="9" cy="9" r="5.5"/>
+              <path d="m13.2 13.2 3.3 3.3"/>
+            </svg>
+            <input
+              class="field field--search"
+              id="search-input"
+              type="search"
+              placeholder="Search notes & tags"
+              aria-label="Search notes"
+              autocomplete="off"
+            >
+            <button class="search-clear-btn" id="btn-search-clear" type="button" aria-label="Clear Search" hidden>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l8 8M14 6l-8 8"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="list-filter-bar">
+            <div class="segmented" id="sort-segmented" role="group" aria-label="Sort notes">
+              <button type="button" data-sort="updated" aria-pressed="true">Recent</button>
+              <button type="button" data-sort="title" aria-pressed="false">Title</button>
+              <button type="button" data-sort="links" aria-pressed="false">Linked</button>
+            </div>
+          </div>
+
+          <div class="active-filter-row" id="active-filter-row" hidden>
+            <span class="t-footnote t-secondary" id="active-filter-label"></span>
+            <button class="btn btn--plain btn--inline" id="btn-clear-filter" type="button">Clear Filter</button>
+          </div>
+        </div>
+
+        <div class="note-list-scroll" id="note-list" role="listbox" aria-label="Notes"></div>
+      </section>
+
+      <!-- Trailing Detail / Graph / Vault Health Workspace -->
+      <main class="detail-pane" id="workspace-main" aria-label="Workspace">
+        <header class="toolbar glass detail-toolbar">
+          <div class="toolbar-leading">
+            <button class="icon-btn back-btn" id="btn-mobile-back" type="button" aria-label="Back to List">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 18-6-6 6-6"/>
+              </svg>
+            </button>
+            <button class="icon-btn sidebar-toggle-detail" id="btn-toggle-sidebar-detail" type="button" aria-label="Toggle Sidebar" title="Toggle Sidebar (⌘\)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="3"/>
+                <path d="M9 4v16"/>
+              </svg>
+            </button>
+            <span class="t-headline toolbar-title" id="detail-toolbar-title">Notes</span>
+          </div>
+
+          <div class="toolbar-center" id="detail-mode-wrap" hidden>
+            <div class="segmented" id="mode-segmented" role="group" aria-label="View Mode">
+              <button type="button" data-mode="read" aria-pressed="true">Read</button>
+              <button type="button" data-mode="edit" aria-pressed="false">Edit</button>
+            </div>
+          </div>
+
+          <div class="toolbar-trailing" id="detail-toolbar-actions">
+            <button class="icon-btn" id="btn-archive-note" type="button" aria-label="Archive Note" title="Archive Note" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="4" rx="1"/>
+                <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/>
+                <path d="M10 12h4"/>
+              </svg>
+            </button>
+            <button class="icon-btn" id="btn-toggle-inspector" type="button" aria-label="Toggle Inspector" title="Toggle Inspector (I)" aria-pressed="false" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="3"/>
+                <path d="M15 4v16"/>
+              </svg>
+            </button>
+            <button class="btn btn--plain" id="btn-cancel-edit" type="button" hidden>Cancel</button>
+            <button class="btn btn--prominent btn--compact" id="btn-save-note" type="button" hidden>Save Changes</button>
+            <button class="btn btn--prominent btn--compact desktop-only-new" id="btn-new-note" type="button">New Note</button>
+          </div>
+        </header>
+
+        <!-- Inline status feedback banner (non-blocking, aria-live) -->
+        <div class="status-banner" id="status-banner" role="status" aria-live="polite" hidden></div>
+
+        <!-- View 1: Note Reader / Editor + Optional Right Inspector -->
+        <div class="workspace-body" id="view-note">
+          <div class="note-stage" id="note-stage">
+            <div class="note-column" id="note-column"></div>
+            <aside class="inspector-column" id="inspector-column" aria-label="Note Inspector" hidden></aside>
+          </div>
+        </div>
+
+        <!-- View 2: Bounded Neighbor Graph -->
+        <section class="workspace-body workspace-padded" id="view-graph" hidden aria-label="Knowledge Neighbor Graph">
+          <div class="section-intro">
+            <div>
+              <h1 class="t-large-title">Neighbor Graph</h1>
+              <p class="t-subhead t-secondary">Bounded neighborhood exploration with node cap to stay fast at 10,000+ notes.</p>
+            </div>
+            <div class="graph-controls-row">
+              <div class="segmented" id="graph-depth-segmented" role="group" aria-label="Neighborhood Depth">
+                <button type="button" data-depth="1" aria-pressed="false">1 Hop</button>
+                <button type="button" data-depth="2" aria-pressed="true">2 Hops</button>
+                <button type="button" data-depth="3" aria-pressed="false">3 Hops</button>
+              </div>
+              <label class="graph-limit-label">
+                <span class="t-footnote t-secondary">Cap</span>
+                <select class="select-control" id="graph-limit-select" aria-label="Maximum Graph Nodes">
+                  <option value="20">20 nodes</option>
+                  <option value="40" selected>40 nodes</option>
+                  <option value="80">80 nodes</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="card graph-card">
+            <div class="graph-canvas-wrap" id="graph-canvas-wrap"></div>
+            <div class="graph-footer">
+              <span class="t-footnote t-secondary" id="graph-meta"></span>
+              <div class="graph-legend" aria-label="Graph Legend">
+                <span class="legend-item"><span class="legend-dot legend-dot--center" aria-hidden="true"></span>Focal Note</span>
+                <span class="legend-item"><span class="legend-dot legend-dot--near" aria-hidden="true"></span>Direct Link</span>
+                <span class="legend-item"><span class="legend-dot legend-dot--far" aria-hidden="true"></span>2nd Hop</span>
+              </div>
+            </div>
+          </div>
+          <div class="graph-selected-card card" id="graph-selected-card" hidden></div>
+        </section>
+
+        <!-- View 3: Vault Health, Diagnostics & Three-Way Sync -->
+        <section class="workspace-body workspace-padded" id="view-vault" hidden aria-label="Vault Health and Sync">
+          <div class="section-intro">
+            <div>
+              <h1 class="t-large-title">Vault Health</h1>
+              <p class="t-subhead t-secondary">Canonical Markdown validation, manifest sync base, and three-way merge conflicts.</p>
+            </div>
+            <div class="vault-actions-row">
+              <button class="btn btn--tinted" id="btn-run-validate" type="button">Validate Vault</button>
+              <button class="btn btn--prominent" id="btn-reconcile-manifest" type="button">Update Manifest</button>
+            </div>
+          </div>
+          <div class="vault-health-content" id="vault-health-content"></div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Floating Liquid Glass Bottom Tab Bar (compact widths < 900px) -->
+    <nav class="tabbar glass" id="tabbar" aria-label="Sections">
+      <button class="tab" type="button" data-tab="notes" aria-current="page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 4h11a3 3 0 0 1 3 3v13l-4-2.5L11 20l-4-2.5L3 20V7a3 3 0 0 1 2-3z"/>
+        </svg>
+        <span>Notes</span>
+      </button>
+      <button class="tab" type="button" data-tab="inbox">
+        <span class="tab-icon-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 13h4l2 3h4l2-3h4"/>
+            <path d="M5.5 5h13l1.5 8v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5z"/>
+          </svg>
+          <span class="tab-badge" id="tab-inbox-badge" hidden>0</span>
+        </span>
+        <span>Inbox</span>
+      </button>
+      <button class="tab" type="button" data-tab="graph">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="2.75"/>
+          <circle cx="5" cy="6" r="2"/>
+          <circle cx="19" cy="7" r="2"/>
+          <circle cx="6" cy="18" r="2"/>
+          <circle cx="18.5" cy="17.5" r="2"/>
+          <path d="M9.8 10.2 6.6 7.5M14.3 10.5 17.3 8.3M9.9 13.9 7.4 16.5M14.2 13.8 17 16.1"/>
+        </svg>
+        <span>Graph</span>
+      </button>
+      <button class="tab" type="button" data-tab="vault">
+        <span class="tab-icon-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3 4.5 6.2v5.3c0 4.6 3.2 8.8 7.5 9.8 4.3-1 7.5-5.2 7.5-9.8V6.2L12 3z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+          <span class="tab-badge" id="tab-vault-badge" hidden>0</span>
+        </span>
+        <span>Vault</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal Sheet Backdrop & Reusable Apple Sheets -->
+  <div class="sheet-backdrop" id="sheet-backdrop" hidden>
+    <!-- New Note Sheet -->
+    <section class="sheet" id="sheet-new-note" role="dialog" aria-modal="true" aria-labelledby="sheet-new-title" hidden>
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <button class="btn btn--plain" type="button" data-close-sheet>Cancel</button>
+        <h2 class="t-headline" id="sheet-new-title">New Note</h2>
+        <button class="btn btn--prominent btn--compact" type="submit" form="form-new-note">Create Note</button>
+      </div>
+      <form class="sheet-body" id="form-new-note">
+        <label class="form-group">
+          <span class="t-footnote t-secondary">Title</span>
+          <input class="field" id="new-note-title" name="title" type="text" required placeholder="Unique note title" autocomplete="off">
+        </label>
+        <div class="form-row-two">
+          <label class="form-group">
+            <span class="t-footnote t-secondary">Folder</span>
+            <select class="field" id="new-note-folder" name="folder">
+              <option value="00-inbox">Inbox (00-inbox)</option>
+              <option value="10-notes">Notes (10-notes)</option>
+              <option value="20-projects">Projects (20-projects)</option>
+              <option value="30-people">People (30-people)</option>
+            </select>
+          </label>
+          <label class="form-group">
+            <span class="t-footnote t-secondary">Tags</span>
+            <input class="field" id="new-note-tags" name="tags" type="text" placeholder="design, architecture" autocomplete="off">
+          </label>
+        </div>
+        <label class="form-group">
+          <span class="t-footnote t-secondary">Body</span>
+          <textarea class="field field--textarea" id="new-note-body" name="body" rows="6" placeholder="Write Markdown and connect ideas with [[wikilinks]]."></textarea>
+        </label>
+        <p class="form-error" id="new-note-error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <!-- Archive Note Sheet -->
+    <section class="sheet" id="sheet-archive" role="dialog" aria-modal="true" aria-labelledby="sheet-archive-title" hidden>
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <button class="btn btn--plain" type="button" data-close-sheet>Cancel</button>
+        <h2 class="t-headline" id="sheet-archive-title">Archive Note</h2>
+        <button class="btn btn--prominent btn--compact" type="submit" form="form-archive">Move Note</button>
+      </div>
+      <form class="sheet-body" id="form-archive">
+        <p class="t-subhead t-secondary" id="archive-note-desc"></p>
+        <label class="form-group">
+          <span class="t-footnote t-secondary">Destination Folder</span>
+          <select class="field" id="archive-folder" name="folder">
+            <option value="10-notes">Notes (10-notes)</option>
+            <option value="20-projects">Projects (20-projects)</option>
+            <option value="30-people">People (30-people)</option>
+          </select>
+        </label>
+        <label class="form-group">
+          <span class="t-footnote t-secondary">Add Tags (Optional)</span>
+          <input class="field" id="archive-tags" name="tags" type="text" placeholder="reference, evergreen" autocomplete="off">
+        </label>
+        <p class="form-error" id="archive-error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <!-- Three-Way Merge Conflict Resolution Sheet -->
+    <section class="sheet sheet--wide" id="sheet-conflict" role="dialog" aria-modal="true" aria-labelledby="sheet-conflict-title" hidden>
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <button class="btn btn--plain" type="button" data-close-sheet>Close</button>
+        <h2 class="t-headline" id="sheet-conflict-title">Resolve Sync Conflict</h2>
+        <button class="btn btn--prominent btn--compact" id="btn-resolve-merged" type="button">Save Merged</button>
+      </div>
+      <div class="sheet-body" id="conflict-sheet-body">
+        <p class="t-subhead t-secondary" id="conflict-reason"></p>
+        <div class="segmented" id="conflict-tabs" role="group" aria-label="Conflict Inspection View">
+          <button type="button" data-ctab="compare" aria-pressed="true">Compare</button>
+          <button type="button" data-ctab="diff" aria-pressed="false">Diff</button>
+          <button type="button" data-ctab="merge" aria-pressed="false">Edit Merge</button>
+        </div>
+        <div class="conflict-panel" id="conflict-panel-compare">
+          <div class="conflict-grid">
+            <div class="conflict-col">
+              <div class="conflict-col-head">
+                <span class="t-footnote t-secondary">Vault (Canonical File)</span>
+                <button class="btn btn--tinted btn--compact" id="btn-keep-vault" type="button">Keep Vault</button>
+              </div>
+              <pre class="code-box" id="conflict-vault-pre"></pre>
+            </div>
+            <div class="conflict-col">
+              <div class="conflict-col-head">
+                <span class="t-footnote t-secondary">View (Your Edits)</span>
+                <button class="btn btn--tinted btn--compact" id="btn-keep-view" type="button">Keep View</button>
+              </div>
+              <pre class="code-box" id="conflict-view-pre"></pre>
+            </div>
+          </div>
+        </div>
+        <div class="conflict-panel" id="conflict-panel-diff" hidden>
+          <pre class="code-box diff-box" id="conflict-diff-pre"></pre>
+        </div>
+        <div class="conflict-panel" id="conflict-panel-merge" hidden>
+          <label class="form-group">
+            <span class="t-footnote t-secondary">Combined Canonical Markdown</span>
+            <textarea class="field field--textarea field--mono" id="conflict-merged-editor" rows="12"></textarea>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Delete Confirmation Sheet (Destructive Action) -->
+    <section class="sheet sheet--compact" id="sheet-delete" role="dialog" aria-modal="true" aria-labelledby="sheet-delete-title" hidden>
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="sheet-body sheet-confirm-body">
+        <h2 class="t-title-3" id="sheet-delete-title">Delete Note?</h2>
+        <p class="t-subhead t-secondary" id="delete-note-desc">This removes the Markdown file from the vault. Git history retains prior commits.</p>
+        <div class="sheet-confirm-actions">
+          <button class="btn btn--tinted btn--block" type="button" data-close-sheet>Cancel</button>
+          <button class="btn btn--destructive btn--block" id="btn-confirm-delete" type="button">Delete Note</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

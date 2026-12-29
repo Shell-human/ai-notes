@@ -1,3 +1,8 @@
 .vault-index.json
+.vault-state/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
 .DS_Store
 *.tmp

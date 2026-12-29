@@ -1,0 +1,155 @@
+"""Integration tests for the HTTP API server, 409 conflicts, security, and static export."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+TOOLS_DIR = pathlib.Path(__file__).resolve().parent.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from ai_notes.config import VaultConfig
+from ai_notes.server import create_server, export_static_web
+
+
+class TestServerAPI(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        for d in ("00-inbox", "10-notes", "20-projects", "30-people"):
+            (self.root / d).mkdir(parents=True)
+        (self.root / "INDEX.md").write_text(
+            "---\ntitle: Index\ntags: [index]\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Index\n",
+            encoding="utf-8",
+        )
+        self.cfg = VaultConfig.from_root(self.root)
+        self.httpd = create_server(self.cfg, host="127.0.0.1", port=0)
+        self.port = self.httpd.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+        self.tmp.cleanup()
+
+    def _req(self, method: str, path: str, body: dict | None = None, headers: dict | None = None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        hdrs = {"Content-Type": "application/json", **(headers or {})}
+        req = urllib.request.Request(f"{self.base}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req) as resp:
+                raw = resp.read().decode("utf-8")
+                return resp.status, dict(resp.headers), json.loads(raw) if "json" in resp.headers.get("Content-Type", "") else raw
+        except urllib.error.HTTPError as err:
+            raw = err.read().decode("utf-8")
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = raw
+            return err.code, dict(err.headers), parsed
+
+    def test_full_note_lifecycle_conflict_and_archive(self) -> None:
+        # Static UI served with CSP & nosniff
+        status, headers, html = self._req("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("Content-Security-Policy", headers)
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn("AI Notes", html)
+
+        # Create inbox note
+        status, _, created = self._req(
+            "POST",
+            "/api/notes",
+            {"title": "Quick Idea", "folder": "00-inbox", "tags": ["idea"], "body": "Initial thought linking [[Index]]."},
+        )
+        self.assertEqual(status, 201)
+        rel_path = created["note"]["path"]
+        base_hash = created["hash"]
+
+        # Clean update with matching base_hash
+        updated_raw = created["raw"].replace("Initial thought", "Refined thought")
+        status, _, saved = self._req(
+            "PUT",
+            f"/api/notes/{rel_path}",
+            {"content": updated_raw, "base_hash": base_hash, "touch_updated": False},
+        )
+        self.assertEqual(status, 200)
+        new_hash = saved["detail"]["hash"]
+
+        # Concurrent disk mutation -> PUT with stale hash yields 409 Conflict
+        disk_file = self.root / rel_path
+        disk_version = saved["detail"]["raw"].replace("Refined thought", "Agent disk update")
+        disk_file.write_text(disk_version, encoding="utf-8")
+
+        status, _, conflict_resp = self._req(
+            "PUT",
+            f"/api/notes/{rel_path}",
+            {"content": updated_raw + "\nBrowser edit.\n", "base_hash": new_hash, "touch_updated": False},
+        )
+        self.assertEqual(status, 409)
+        self.assertEqual(conflict_resp["status"], "conflict")
+        self.assertEqual(disk_file.read_text(encoding="utf-8"), disk_version)
+
+        # Resolve conflict keeping merged content
+        status, _, resolved = self._req(
+            "POST",
+            f"/api/notes/{rel_path}/resolve",
+            {"strategy": "merged", "content": disk_version + "\nMerged browser edit.\n"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Merged browser edit.", resolved["detail"]["raw"])
+
+        # Archive from 00-inbox -> 10-notes
+        status, _, archived = self._req(
+            "POST",
+            f"/api/notes/{rel_path}/archive",
+            {"folder": "10-notes", "tags": ["archived"]},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(archived["note"]["path"].startswith("10-notes/"))
+        self.assertIn("archived", archived["note"]["tags"])
+
+        # Delete cleanly using current hash
+        del_path = archived["note"]["path"]
+        del_hash = archived["hash"]
+        status, _, deleted = self._req("DELETE", f"/api/notes/{del_path}?base_hash={del_hash}")
+        self.assertEqual(status, 200)
+        self.assertTrue(deleted["deleted"])
+
+    def test_security_path_traversal_and_csrf_origin(self) -> None:
+        status, _, _ = self._req("GET", "/api/notes/..%2F..%2Fetc%2Fpasswd")
+        self.assertEqual(status, 403)
+
+        status, _, _ = self._req("GET", "/api/notes/.git/config")
+        self.assertEqual(status, 403)
+
+        status, _, _ = self._req(
+            "POST",
+            "/api/notes",
+            {"title": "CSRF Attempt"},
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(status, 403)
+
+    def test_static_export_self_contained(self) -> None:
+        out = self.root / "dist" / "index.html"
+        export_static_web(self.cfg, out)
+        self.assertTrue(out.is_file())
+        content = out.read_text(encoding="utf-8")
+        self.assertIn("window.__AI_NOTES_SNAPSHOT__", content)
+        self.assertNotIn('<link rel="stylesheet"', content)
+        self.assertNotIn('<script type="module" src=', content)
+
+
+if __name__ == "__main__":
+    unittest.main()

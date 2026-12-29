@@ -1,42 +1,67 @@
 # AI Notes
 
-工程级个人笔记系统：Obsidian 兼容的 Markdown 文件库为 canonical，由 AI agent 维护，上面盖一层 Web 视图。
+工程级个人笔记系统：以 Obsidian 兼容的 Markdown 文件库为唯一事实来源（canonical），由 AI Agent 维护，内置遵循 Apple HIG / Liquid Glass 美学的 Web 视图。
 
 **原则：简洁 + 高效 + 能长期运行。** 文件为准，界面只是视图。任何同步都不许静默丢数据或静默分叉。
 
 [English](README.md) | 简体中文
 
-## 结构
+## 目录结构
 
 ```
-00-inbox/     收件箱——往里扔，agent 归档
-10-notes/     笔记
-20-projects/  项目
-30-people/    人物
-90-templates/ 模板
-.vault-tools/ 索引 / 校验 / manifest / 提交流水线 / 测试 / 导出
-ARCHITECTURE.md  同步语义、数据规范、规模实测
-INDEX.md      总索引，[[双向链接]]
+00-inbox/       收件箱——快速记录，定期归档
+10-notes/       常青笔记
+20-projects/    项目
+30-people/      人物
+90-templates/   笔记 / 项目 / 人物模板
+.vault-tools/
+  vault.py      CLI 入口（零第三方 Python 依赖）
+  ai_notes/     模块化核心引擎：解析、增量索引、校验、三路合并、检索、图谱、HTTP 服务
+  web/          Apple HIG & Liquid Glass Web 视图（零外部 CDN 依赖）
+  commit.sh     工程级提交流水线：校验 -> 冲突检查 -> manifest -> commit
+  export.sh     全量打包备份（含 Git 历史、归档校验与 SHA-256 校验和）
+  tests/        单元测试、三路合并状态机测试、API 集成测试与 WCAG 对比度审计
+ARCHITECTURE.md 同步语义、数据规范、性能架构与界面设计规范
+INDEX.md        总索引，[[双向链接]]
 ```
 
-## 怎么工作
+## 核心特性
 
-- 笔记是 Markdown + frontmatter（`title` / `tags` / `created` / `updated`）+ `[[双向链接]]`，标题全库唯一、是链接目标。**标题、正文、标签中英混排都支持**，链接解析对 CJK 无特殊限制。
-- Agent 维护文件库：归档收件箱、打标签、补链接、校验、提交。收件箱不许堆积。
-- Git 是版本历史。`.vault-tools/commit.sh` 一条流水线：validate → 索引 → manifest → commit。
-- Web 视图渲染文件夹、搜索、标签、反向链接、邻居图谱。视图与文件库之间是 **three-way merge**（base / 文件 / 视图）：单边改自动收敛，双边改显式报冲突、两版都保留。见 ARCHITECTURE.md。
-- 万篇规模实测：首次索引约 2.8 秒，增量约 1.6 秒，全文扫描约 0.3 秒。
+- **Obsidian 兼容的规范 Markdown**：支持 YAML frontmatter（`title` / `tags` / `aliases` / `created` / `updated`）、忽略代码块与注释的 `[[双向链接]]` 解析、完整中英混排支持、原子写盘（`临时文件 + fsync + os.replace`）。
+- **增量索引与严格校验**：`stat (mtime_ns, size)` + SHA-256 双级缓存，轻松扩展至万篇以上规模；校验 frontmatter、ISO 日期、标题/别名唯一性、断链、自链与分片阈值。
+- **完整三路合并（Three-Way Merge）**：每次写入或删除均对比 `base / vault / view`。单边修改自动收敛；双边并发修改返回 `409 Conflict`，保留双方版本与 unified diff，等待显式裁决（`vault` / `view` / `merged`），绝不静默覆盖。
+- **内置 Apple HIG / Liquid Glass Web 视图**：
+  - 严格双层材质分层：仅悬浮控制层（侧边栏、顶部工具栏、窄屏标签栏）使用 Liquid Glass，正文、列表、卡片与弹窗均使用语义不透明表面。
+  - 自适应响应式布局：窄屏（`< 900px`）底部悬浮标签栏 + 分组列表，宽屏（`>= 900px`）三栏分屏工作区。
+  - 浅色与深色模式全部文本对比度通过 WCAG ≥ 4.5:1 自动化校验；跟随系统外观与无障碍偏好（减弱动态效果、降低透明度、增强对比度）。
+  - 支持全文检索、有界 k-hop 邻居图谱、反向链接检查器、收件箱归档以及可视化冲突解决面板。
 
 ## 快速开始
 
 ```bash
-python3 .vault-tools/vault.py validate    # 断链 / 重名 / frontmatter 校验
-python3 .vault-tools/tests/test_vault.py  # 冒烟测试
-.vault-tools/commit.sh "my change"        # 校验 + 索引 + manifest + git 提交
-.vault-tools/export.sh                    # 打包备份（含 Git 历史）
+# 启动本地 Apple HIG Web 视图（http://127.0.0.1:8765）
+python3 .vault-tools/vault.py serve --open
+
+# 导出单文件静态 HTML 快照（可离线打开或静态托管）
+python3 .vault-tools/vault.py build-web --out dist/index.html
+
+# 文件库维护与 Agent 工作流（支持 --json 结构化输出）
+python3 .vault-tools/vault.py validate --strict
+python3 .vault-tools/vault.py new "系统设计笔记" --folder 00-inbox --tags architecture
+python3 .vault-tools/vault.py archive 00-inbox/系统设计笔记.md --to 10-notes
+python3 .vault-tools/vault.py search "three-way merge"
+python3 .vault-tools/vault.py graph --center Architecture --depth 2 --limit 40
+python3 .vault-tools/vault.py stats
+python3 .vault-tools/vault.py conflicts
+
+# 运行测试套件、规模基准、提交流水线与全量备份
+python3 .vault-tools/tests/test_vault.py
+python3 .vault-tools/vault.py bench --count 1000
+.vault-tools/commit.sh "my change"
+.vault-tools/export.sh
 ```
 
-目录可直接用 Obsidian 打开，就是标准 vault。
+目录可直接用 Obsidian 打开，保持 100% 标准 vault 兼容。
 
 ## License
 

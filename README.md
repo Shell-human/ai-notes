@@ -1,6 +1,6 @@
 # AI Notes
 
-An engineering-grade personal notes system: an Obsidian-compatible Markdown vault as the canonical store, maintained by an AI agent, with a web view on top.
+An engineering-grade personal notes system: an Obsidian-compatible Markdown vault as the canonical store, maintained by an AI agent, with a built-in Apple-HIG / Liquid Glass web view on top.
 
 **Principles: concise + efficient + built to run for years.** Files are canonical; any UI is a view. No sync may silently lose data or silently diverge.
 
@@ -9,34 +9,59 @@ English | [简体中文](README.zh-CN.md)
 ## Layout
 
 ```
-00-inbox/   inbox — drop things here, agent archives them
-10-notes/     notes
-20-projects/     projects
-30-people/     people
-90-templates/     templates
-.vault-tools/ index / validate / manifest / commit pipeline / tests / export
-ARCHITECTURE.md  sync semantics, data rules, scale measurements
-INDEX.md     root index with [[wikilinks]]
+00-inbox/       inbox — capture quickly, archive cleanly
+10-notes/       permanent notes
+20-projects/    active and archived projects
+30-people/      people & relationships
+90-templates/   note, project, and person templates
+.vault-tools/
+  vault.py      CLI entrypoint (zero third-party Python dependencies)
+  ai_notes/     modular engine: parser, indexer, validator, merge, search, graph, server
+  web/          Apple HIG & Liquid Glass web view (zero external CDN assets)
+  commit.sh     hardened pipeline: validate -> conflict check -> manifest -> commit
+  export.sh     verified tar.gz + SHA-256 backup incl. Git history
+  tests/        unit, integration, three-way merge, and WCAG contrast audit suite
+ARCHITECTURE.md sync semantics, data rules, scale & design specs
+INDEX.md        root index with [[wikilinks]]
 ```
 
-## How it works
+## Capabilities
 
-- Notes are Markdown + frontmatter (`title` / `tags` / `created` / `updated`) + `[[wikilinks]]`. Titles are unique link targets. **Titles, body text and tags may be in any language** (English, Chinese, mixed); link parsing has no CJK restrictions.
-- The agent maintains the vault: archive the inbox, tag, link, validate, commit. Inbox never piles up.
-- Git is the version history. `.vault-tools/commit.sh` runs validate → index → manifest → commit as one pipeline.
-- A web view (e.g. a Muse Space) renders folders, search, tags, backlinks and a neighbor graph. Sync between view and vault is a **three-way merge** (base / vault / view): one-sided changes converge, two-sided changes become explicit conflicts with both versions kept. See ARCHITECTURE.md.
-- Scale-tested at 10,000 notes: first index ~2.8s, incremental ~1.6s, full-text scan ~0.3s.
+- **Obsidian-compatible canonical Markdown**: YAML frontmatter (`title`, `tags`, `aliases`, `created`, `updated`), code-block-aware `[[wikilinks]]`, full Unicode/CJK support, atomic disk writes (`temp + fsync + os.replace`).
+- **Incremental indexing & strict validation**: `stat (mtime_ns, size)` + SHA-256 cache scales effortlessly to 10k+ notes; validates frontmatter, ISO dates, unique titles/aliases, broken links, self-links, and shard thresholds.
+- **True three-way merge sync**: compares `base / vault / view` on every edit or delete. One-sided changes converge cleanly; concurrent edits return `409 Conflict` and preserve both versions with a unified diff for explicit resolution (`vault`, `view`, or `merged`).
+- **Built-in Apple HIG / Liquid Glass web view**:
+  - Two-layer material discipline: Liquid Glass only on functional chrome (sidebar, sticky toolbar, compact tab bar); opaque semantic surfaces for reading, editing, lists, and sheets.
+  - Adaptive compact (`< 900px` tab bar) and regular (`>= 900px` three-pane split view) layouts.
+  - Verified WCAG ≥ 4.5:1 contrast across all light and dark token pairs; respects system dark mode, reduced motion, reduced transparency, and increased contrast.
+  - Full-text search, bounded k-hop neighbor graph, backlinks inspector, inbox archiving, and visual conflict resolution sheet.
 
 ## Quick start
 
 ```bash
-python3 .vault-tools/vault.py validate   # broken links / duplicate titles / frontmatter
-python3 .vault-tools/tests/test_vault.py # smoke tests
-.vault-tools/commit.sh "my change"       # validate + index + manifest + git commit
-.vault-tools/export.sh                   # tar.gz backup incl. Git history
+# Launch the local Apple-HIG Web View (http://127.0.0.1:8765)
+python3 .vault-tools/vault.py serve --open
+
+# Export a self-contained static HTML snapshot
+python3 .vault-tools/vault.py build-web --out dist/index.html
+
+# Vault maintenance & agent workflows (add --json for structured agent output)
+python3 .vault-tools/vault.py validate --strict
+python3 .vault-tools/vault.py new "System Design Notes" --folder 00-inbox --tags architecture
+python3 .vault-tools/vault.py archive 00-inbox/System-Design-Notes.md --to 10-notes
+python3 .vault-tools/vault.py search "three-way merge"
+python3 .vault-tools/vault.py graph --center Architecture --depth 2 --limit 40
+python3 .vault-tools/vault.py stats
+python3 .vault-tools/vault.py conflicts
+
+# Tests, benchmark, commit pipeline, and verified backup
+python3 .vault-tools/tests/test_vault.py
+python3 .vault-tools/vault.py bench --count 1000
+.vault-tools/commit.sh "my change"
+.vault-tools/export.sh
 ```
 
-Open the directory in Obsidian directly — it is a standard vault.
+Open the directory in Obsidian directly — it remains a 100% standard vault.
 
 ## License
 

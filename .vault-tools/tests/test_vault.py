@@ -1,14 +1,97 @@
-import pathlib, subprocess, sys, tempfile, shutil, os
-# Smoke tests run against a temp copy of the vault tools
-def run(cmd, cwd): return subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True)
-src = pathlib.Path(__file__).resolve().parents[2]
-tmp = pathlib.Path(tempfile.mkdtemp())
-shutil.copytree(src, tmp, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", ".vault-index.json"))
-r = run("python3 .vault-tools/vault.py validate", tmp); assert r.returncode == 0, r.stdout
-(tmp/"10-notes"/"broken-link.md").write_text("---\ntitle: broken-link\ntags: [test]\n---\n[[missing-note]]\n")
-r = run("python3 .vault-tools/vault.py validate", tmp); assert r.returncode == 1 and "broken link" in r.stdout, r.stdout
-(tmp/"10-notes"/"broken-link.md").unlink()
-(tmp/"10-notes"/"example-copy.md").write_text("---\ntitle: Index\ntags: []\n---\n dup\n")
-r = run("python3 .vault-tools/vault.py validate", tmp); assert r.returncode == 1 and "duplicate" in r.stdout, r.stdout
-r = run("python3 .vault-tools/vault.py manifest", tmp); assert (tmp/".vault-manifest.json").exists()
-print("all tests passed")
+#!/usr/bin/env python3
+"""Full test runner + backward-compatible CLI smoke tests for AI Notes."""
+
+from __future__ import annotations
+
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parents[1]
+
+
+class TestCLISmoke(unittest.TestCase):
+    """End-to-end CLI smoke tests against an isolated temp copy of the vault."""
+
+    def _run(self, cmd: list[str], cwd: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+
+    def test_cli_validate_manifest_and_workflows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = pathlib.Path(tmp_str)
+            shutil.copytree(
+                REPO_ROOT,
+                tmp,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(".git", ".vault-index.json", ".vault-state", "__pycache__", "dist"),
+            )
+
+            # Default vault passes strict validation
+            r = self._run([sys.executable, ".vault-tools/vault.py", "validate", "--strict"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("validate OK", r.stdout)
+
+            # Broken link fails validation
+            broken = tmp / "10-notes" / "broken-link.md"
+            broken.write_text("---\ntitle: broken-link\ntags: [test]\n---\n[[missing-note]]\n", encoding="utf-8")
+            r = self._run([sys.executable, ".vault-tools/vault.py", "validate"], tmp)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("broken link", r.stdout)
+            broken.unlink()
+
+            # Duplicate title fails validation
+            dup = tmp / "10-notes" / "example-copy.md"
+            dup.write_text("---\ntitle: Index\ntags: []\n---\ndup\n", encoding="utf-8")
+            r = self._run([sys.executable, ".vault-tools/vault.py", "validate"], tmp)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("duplicate", r.stdout)
+            dup.unlink()
+
+            # Manifest command creates .vault-manifest.json
+            r = self._run([sys.executable, ".vault-tools/vault.py", "manifest"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((tmp / ".vault-manifest.json").is_file())
+
+            # Create + archive + stats + search + graph + build-web CLI commands
+            r = self._run(
+                [sys.executable, ".vault-tools/vault.py", "new", "Design System", "--tags", "hig,design", "--body", "Links [[Architecture]]."],
+                tmp,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            r = self._run(
+                [sys.executable, ".vault-tools/vault.py", "archive", "00-inbox/Design-System.md", "--to", "10-notes"],
+                tmp,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((tmp / "10-notes" / "Design-System.md").is_file())
+
+            r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "search", "Design System"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Design System", r.stdout)
+
+            r = self._run([sys.executable, ".vault-tools/vault.py", "build-web", "--out", "dist/index.html"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((tmp / "dist" / "index.html").is_file())
+
+            # Shell pipeline syntax verification
+            if shutil.which("bash"):
+                r = self._run(["bash", "-n", ".vault-tools/commit.sh", ".vault-tools/export.sh"], tmp)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+def main() -> int:
+    loader = unittest.TestLoader()
+    suite = loader.discover(start_dir=str(TESTS_DIR), pattern="test_*.py")
+    runner = unittest.TextTestRunner(verbosity=2)
+    result = runner.run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
