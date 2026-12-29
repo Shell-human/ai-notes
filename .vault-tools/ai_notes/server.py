@@ -15,12 +15,23 @@ from typing import Any
 from .config import VaultConfig
 from .graph import build_neighbor_graph
 from .indexer import build_index
-from .manager import archive_note, create_note, delete_note, save_note, vault_summary
+from .manager import (
+    archive_note,
+    create_note,
+    delete_note,
+    empty_trash,
+    purge_trash_item,
+    restore_from_trash,
+    save_note,
+    trash_note,
+    vault_summary,
+)
 from .merge import load_conflicts, resolve_conflict, write_manifest
 from .models import MergeAction
 from .parser import parse_frontmatter, parse_note_file
 from .search import search_vault
 from .storage import PathSafetyError, hash_file, resolve_note_path, write_text_atomic
+from .trash import days_remaining_for, list_trash_items, read_trash_content, resolve_trash_identifier
 from .validator import validate_vault
 
 
@@ -78,10 +89,23 @@ def _build_note_detail(config: VaultConfig, rel_path: str) -> dict[str, Any]:
     }
 
 
+def _build_trash_detail(config: VaultConfig, trash_id: str) -> dict[str, Any]:
+    entry = resolve_trash_identifier(config, trash_id)
+    raw_text = read_trash_content(config, entry.id)
+    fm, body = parse_frontmatter(raw_text)
+    return {
+        "item": entry.to_dict(days_remaining=days_remaining_for(entry.expires_at)),
+        "frontmatter": fm.to_dict(),
+        "raw": raw_text,
+        "body": body,
+    }
+
+
 def build_static_snapshot(config: VaultConfig) -> dict[str, Any]:
     """Assemble full read-only vault snapshot for standalone static HTML export."""
     report, idx = validate_vault(config, strict=False, write_index=True)
     summary = vault_summary(config, idx)
+    trash_listing = list_trash_items(config, auto_purge=True)
     notes_content: dict[str, dict[str, Any]] = {}
     for rec in idx.notes:
         target = config.root / rec.path
@@ -94,6 +118,11 @@ def build_static_snapshot(config: VaultConfig) -> dict[str, Any]:
                 "hash": digest,
                 "frontmatter": fm.to_dict(),
             }
+    trash_contents: dict[str, dict[str, Any]] = {}
+    for item in trash_listing["items"]:
+        raw_text = read_trash_content(config, item["id"])
+        fm, body = parse_frontmatter(raw_text)
+        trash_contents[item["id"]] = {"raw": raw_text, "body": body, "frontmatter": fm.to_dict()}
     return {
         "mode": "static",
         "vault": summary,
@@ -102,6 +131,8 @@ def build_static_snapshot(config: VaultConfig) -> dict[str, Any]:
         "backlinks": {k: list(v) for k, v in idx.backlinks.items()},
         "validation": report.to_dict(),
         "contents": notes_content,
+        "trash": trash_listing,
+        "trash_contents": trash_contents,
     }
 
 
@@ -219,7 +250,7 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "")
         return parsed.netloc == host or parsed.hostname in ("127.0.0.1", "localhost", "::1")
 
-    def _serve_static(self, rel_url_path: str) -> None:
+    def _serve_static(self, rel_url_path: str, preview_theme: str | None = None) -> None:
         clean = rel_url_path.lstrip("/") or "index.html"
         target = (WEB_DIR / clean).resolve()
         try:
@@ -231,6 +262,14 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
             # SPA fallback for client routes
             target = WEB_DIR / "index.html"
         data = target.read_bytes()
+        if target.name == "index.html" and preview_theme in ("light", "dark"):
+            # Local preview/QA hook only (keeps zero UI theme toggle in the app per dark-mode.md)
+            html_text = data.decode("utf-8").replace(
+                '<html lang="en">',
+                f'<html lang="en" data-theme="{preview_theme}">',
+                1,
+            )
+            data = html_text.encode("utf-8")
         mime, _ = mimetypes.guess_type(str(target))
         content_type = mime or "application/octet-stream"
         if content_type.startswith("text/") or content_type in ("application/javascript", "image/svg+xml"):
@@ -331,11 +370,21 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"count": len(conflicts), "conflicts": [c.to_dict() for c in conflicts.values()]})
                 return
 
+            if path == "/api/trash":
+                self._send_json(list_trash_items(cfg, auto_purge=True))
+                return
+
+            if path.startswith("/api/trash/"):
+                trash_id = urllib.parse.unquote(path[len("/api/trash/") :])
+                self._send_json(_build_trash_detail(cfg, trash_id))
+                return
+
             if path.startswith("/api/"):
                 self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown API endpoint: {path}", code="NOT_FOUND")
                 return
 
-            self._serve_static(path)
+            preview_theme = qs.get("__preview_theme", [None])[0]
+            self._serve_static(path, preview_theme=preview_theme)
         except PathSafetyError as exc:
             self._send_error_json(HTTPStatus.FORBIDDEN, str(exc), code="PATH_FORBIDDEN")
         except FileNotFoundError as exc:
@@ -371,6 +420,23 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 if path == "/api/sync/manifest":
                     data = write_manifest(cfg, save_snapshots=True)
                     self._send_json({"ok": True, "count": len(data)})
+                    return
+
+                if path == "/api/trash/empty":
+                    expired_only = bool(body.get("expired_only", False))
+                    purged = empty_trash(cfg, expired_only=expired_only)
+                    self._send_json({"ok": True, "purged_count": len(purged)})
+                    return
+
+                if path.startswith("/api/trash/") and path.endswith("/restore"):
+                    trash_id = urllib.parse.unquote(path[len("/api/trash/") : -len("/restore")])
+                    target_folder = body.get("folder")
+                    rec = restore_from_trash(
+                        cfg,
+                        trash_id,
+                        target_folder=str(target_folder) if target_folder else None,
+                    )
+                    self._send_json({"restored": True, "detail": _build_note_detail(cfg, rec.path)})
                     return
 
                 if path.startswith("/api/notes/") and path.endswith("/archive"):
@@ -464,14 +530,26 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         cfg = self.server.config
 
         try:
+            if path.startswith("/api/trash/"):
+                trash_id = urllib.parse.unquote(path[len("/api/trash/") :])
+                with self.server.write_lock:
+                    removed = purge_trash_item(cfg, trash_id)
+                self._send_json({"purged": True, "item": removed.to_dict()})
+                return
+
             if not path.startswith("/api/notes/"):
                 self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown API endpoint: {path}", code="NOT_FOUND")
                 return
             rel_path = urllib.parse.unquote(path[len("/api/notes/") :])
             base_hash = qs.get("base_hash", [None])[0]
+            permanent = qs.get("permanent", ["false"])[0].lower() == "true"
 
             with self.server.write_lock:
-                res = delete_note(cfg, rel_path, base_hash=base_hash)
+                if permanent:
+                    res = delete_note(cfg, rel_path, base_hash=base_hash, permanent=True)
+                    entry = None
+                else:
+                    res, entry = trash_note(cfg, rel_path, base_hash=base_hash)
                 if res.action == MergeAction.CONFLICT and res.conflict is not None:
                     self._send_json(
                         {
@@ -482,7 +560,14 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                         status=HTTPStatus.CONFLICT,
                     )
                     return
-                self._send_json({"status": res.action.value, "deleted": True})
+                self._send_json(
+                    {
+                        "status": res.action.value,
+                        "deleted": True,
+                        "trashed": not permanent,
+                        "item": entry.to_dict() if entry else None,
+                    }
+                )
         except PathSafetyError as exc:
             self._send_error_json(HTTPStatus.FORBIDDEN, str(exc), code="PATH_FORBIDDEN")
         except FileNotFoundError as exc:

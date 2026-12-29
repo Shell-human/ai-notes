@@ -215,15 +215,98 @@ class SearchHit:
         }
 
 
+class NoteLifecycle(str, Enum):
+    """Canonical lifecycle state used across vault, trash, and three-way merge."""
+
+    ACTIVE = "active"
+    TRASHED = "trashed"
+    PURGED = "purged"
+    ABSENT = "absent"
+
+
 class MergeAction(str, Enum):
     UNCHANGED = "unchanged"
     CONVERGED = "converged"
     TAKE_VAULT = "take_vault"
     TAKE_VIEW = "take_view"
+    TRASH_VAULT = "trash_vault"
+    TRASH_VIEW = "trash_view"
+    RESTORE_VAULT = "restore_vault"
+    RESTORE_VIEW = "restore_view"
     DELETE_BOTH = "delete_both"
     DELETE_VAULT = "delete_vault"
     DELETE_VIEW = "delete_view"
     CONFLICT = "conflict"
+
+
+@dataclass(frozen=True)
+class TrashEntry:
+    """A soft-deleted note held in .trash/ for the 30-day retention window."""
+
+    id: str
+    original_path: str
+    title: str
+    folder: str
+    tags: tuple[str, ...]
+    hash: str
+    deleted_at: str
+    expires_at: str
+    excerpt: str = ""
+    words: int = 0
+
+    def to_dict(self, *, days_remaining: int | None = None) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "id": self.id,
+            "original_path": self.original_path,
+            "title": self.title,
+            "folder": self.folder,
+            "tags": list(self.tags),
+            "hash": self.hash,
+            "deleted_at": self.deleted_at,
+            "expires_at": self.expires_at,
+            "excerpt": self.excerpt,
+            "words": self.words,
+        }
+        if days_remaining is not None:
+            data["days_remaining"] = days_remaining
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TrashEntry":
+        return cls(
+            id=str(data["id"]),
+            original_path=str(data["original_path"]),
+            title=str(data.get("title", "")),
+            folder=str(data.get("folder", "")),
+            tags=tuple(str(t) for t in data.get("tags", ())),
+            hash=str(data.get("hash", "")),
+            deleted_at=str(data.get("deleted_at", "")),
+            expires_at=str(data.get("expires_at", "")),
+            excerpt=str(data.get("excerpt", "")),
+            words=int(data.get("words", 0)),
+        )
+
+
+@dataclass(frozen=True)
+class PurgedTombstone:
+    """Record of a permanently deleted (purged/expired) note for three-way merge safety."""
+
+    original_path: str
+    last_hash: str
+    purged_at: str
+    reason: str = "manual"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "PurgedTombstone":
+        return cls(
+            original_path=str(data["original_path"]),
+            last_hash=str(data.get("last_hash", "")),
+            purged_at=str(data.get("purged_at", "")),
+            reason=str(data.get("reason", "manual")),
+        )
 
 
 @dataclass(frozen=True)
@@ -240,6 +323,9 @@ class MergeConflict:
     view_content: str | None
     detected_at: str
     diff: str = ""
+    base_state: str = "active"
+    vault_state: str = "active"
+    view_state: str = "active"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -257,6 +343,9 @@ class MergeConflict:
             view_content=data.get("view_content"),
             detected_at=str(data.get("detected_at", "")),
             diff=str(data.get("diff", "")),
+            base_state=str(data.get("base_state", "active")),
+            vault_state=str(data.get("vault_state", "active")),
+            view_state=str(data.get("view_state", "active")),
         )
 
 

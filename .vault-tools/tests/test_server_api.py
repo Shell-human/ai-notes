@@ -119,12 +119,40 @@ class TestServerAPI(unittest.TestCase):
         self.assertTrue(archived["note"]["path"].startswith("10-notes/"))
         self.assertIn("archived", archived["note"]["tags"])
 
-        # Delete cleanly using current hash
+        # Soft-delete cleanly into Recently Deleted (.trash/) using current hash
         del_path = archived["note"]["path"]
         del_hash = archived["hash"]
         status, _, deleted = self._req("DELETE", f"/api/notes/{del_path}?base_hash={del_hash}")
         self.assertEqual(status, 200)
         self.assertTrue(deleted["deleted"])
+        self.assertTrue(deleted["trashed"])
+        trash_id = deleted["item"]["id"]
+
+        # List & preview trashed note via /api/trash
+        status, _, trash_list = self._req("GET", "/api/trash")
+        self.assertEqual(status, 200)
+        self.assertEqual(trash_list["count"], 1)
+        self.assertEqual(trash_list["items"][0]["id"], trash_id)
+
+        status, _, trash_detail = self._req("GET", f"/api/trash/{trash_id}")
+        self.assertEqual(status, 200)
+        self.assertIn("Merged browser edit.", trash_detail["raw"])
+
+        # Restore from trash -> back to active notes
+        status, _, restored = self._req("POST", f"/api/trash/{trash_id}/restore", {})
+        self.assertEqual(status, 200)
+        self.assertTrue(restored["restored"])
+        self.assertEqual(restored["detail"]["note"]["path"], del_path)
+
+        # Trash again then permanently purge via DELETE /api/trash/<id>
+        status, _, deleted2 = self._req("DELETE", f"/api/notes/{del_path}?base_hash={restored['detail']['hash']}")
+        self.assertEqual(status, 200)
+        trash_id2 = deleted2["item"]["id"]
+        status, _, purged = self._req("DELETE", f"/api/trash/{trash_id2}")
+        self.assertEqual(status, 200)
+        self.assertTrue(purged["purged"])
+        status, _, empty_list = self._req("GET", "/api/trash")
+        self.assertEqual(empty_list["count"], 0)
 
     def test_security_path_traversal_and_csrf_origin(self) -> None:
         status, _, _ = self._req("GET", "/api/notes/..%2F..%2Fetc%2Fpasswd")

@@ -29,7 +29,7 @@ INDEX.md        总索引，[[双向链接]]
 
 - **Obsidian 兼容的规范 Markdown**：支持 YAML frontmatter（`title` / `tags` / `aliases` / `created` / `updated`）、忽略代码块与注释的 `[[双向链接]]` 解析、完整中英混排支持、原子写盘（`临时文件 + fsync + os.replace`）。
 - **增量索引与严格校验**：`stat (mtime_ns, size)` + SHA-256 双级缓存，轻松扩展至万篇以上规模；校验 frontmatter、ISO 日期、标题/别名唯一性、断链、自链与分片阈值。
-- **完整三路合并（Three-Way Merge）**：每次写入或删除均对比 `base / vault / view`。单边修改自动收敛；双边并发修改返回 `409 Conflict`，保留双方版本与 unified diff，等待显式裁决（`vault` / `view` / `merged`），绝不静默覆盖。
+- **完整四态三路合并与 30 天回收站（`.trash/`）**：在 `active / trashed / purged / absent` 四态上对比 `base / vault / view`。删除默认软删除至 Obsidian 兼容的 `.trash/` 保留 30 天（支持撤销、手动恢复、到期自动清理与彻底删除）；软删除 vs 编辑、彻底删除 vs 离线编辑均显式触发 `409 Conflict` 保留双方，绝不静默丢数据。
 - **内置 Apple HIG / Liquid Glass Web 视图**：
   - 严格双层材质分层：仅悬浮控制层（侧边栏、顶部工具栏、窄屏标签栏）使用 Liquid Glass，正文、列表、卡片与弹窗均使用语义不透明表面。
   - 自适应响应式布局：窄屏（`< 900px`）底部悬浮标签栏 + 分组列表，宽屏（`>= 900px`）三栏分屏工作区。
@@ -53,6 +53,10 @@ python3 .vault-tools/vault.py search "three-way merge"
 python3 .vault-tools/vault.py graph --center Architecture --depth 2 --limit 40
 python3 .vault-tools/vault.py stats
 python3 .vault-tools/vault.py conflicts
+python3 .vault-tools/vault.py trash list
+python3 .vault-tools/vault.py trash delete 10-notes/系统设计笔记.md
+python3 .vault-tools/vault.py trash restore 10-notes/系统设计笔记.md
+python3 .vault-tools/vault.py trash purge --expired
 
 # 运行测试套件、规模基准、提交流水线与全量备份
 python3 .vault-tools/tests/test_vault.py

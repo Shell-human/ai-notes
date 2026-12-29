@@ -18,6 +18,7 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
         ".github",
+        ".trash",
         ".vault-tools",
         ".vault-state",
         ".obsidian",
@@ -52,6 +53,8 @@ class VaultConfig:
     state_dir: pathlib.Path
     bases_dir: pathlib.Path
     conflicts_file: pathlib.Path
+    trash_dir: pathlib.Path
+    trash_index_file: pathlib.Path
     templates_dir: pathlib.Path
     inbox_folder: str = "00-inbox"
     folders: tuple[tuple[str, str], ...] = DEFAULT_FOLDERS
@@ -60,6 +63,7 @@ class VaultConfig:
     shard_threshold: int = 1000
     default_graph_limit: int = 40
     default_graph_depth: int = 2
+    trash_retention_days: int = 30
     extra: dict[str, object] = field(default_factory=dict)
 
     @classmethod
@@ -99,6 +103,7 @@ class VaultConfig:
                 folders = tuple(parsed_folders)
 
         state_dir = resolved / ".vault-state"
+        trash_dir = resolved / ".trash"
         return cls(
             root=resolved,
             index_file=resolved / ".vault-index.json",
@@ -106,6 +111,8 @@ class VaultConfig:
             state_dir=state_dir,
             bases_dir=state_dir / "bases",
             conflicts_file=state_dir / "conflicts.json",
+            trash_dir=trash_dir,
+            trash_index_file=trash_dir / ".trash-index.json",
             templates_dir=resolved / "90-templates",
             inbox_folder=str(overrides.get("inbox_folder", "00-inbox")),
             folders=folders,
@@ -114,6 +121,7 @@ class VaultConfig:
             shard_threshold=int(overrides.get("shard_threshold", 1000)),
             default_graph_limit=int(overrides.get("default_graph_limit", 40)),
             default_graph_depth=int(overrides.get("default_graph_depth", 2)),
+            trash_retention_days=max(1, int(overrides.get("trash_retention_days", 30))),
             extra=overrides,
         )
 

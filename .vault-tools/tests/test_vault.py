@@ -75,6 +75,24 @@ class TestCLISmoke(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("Design System", r.stdout)
 
+            # Trash CLI workflow: soft-delete -> list --json -> restore -> soft-delete -> purge --all
+            r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "trash", "delete", "10-notes/Design-System.md"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertFalse((tmp / "10-notes" / "Design-System.md").exists())
+
+            r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "trash", "list"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Design System", r.stdout)
+
+            r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "trash", "restore", "10-notes/Design-System.md"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((tmp / "10-notes" / "Design-System.md").is_file())
+
+            r = self._run([sys.executable, ".vault-tools/vault.py", "trash", "delete", "10-notes/Design-System.md"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "trash", "purge", "--all"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
             r = self._run([sys.executable, ".vault-tools/vault.py", "build-web", "--out", "dist/index.html"], tmp)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((tmp / "dist" / "index.html").is_file())

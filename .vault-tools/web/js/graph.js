@@ -1,9 +1,15 @@
 /**
  * Deterministic radial neighbor-graph SVG renderer for AI Notes.
- * Respects semantic Apple CSS variables and supports keyboard + click selection.
+ * Respects semantic Apple CSS variables, supports keyboard + click selection,
+ * and dynamically scales hit circles so mobile touch targets stay >= 44 CSS px.
  */
 
 export function renderNeighborGraph(container, graphData, onSelectNode) {
+  if (container._graphResizeObserver) {
+    container._graphResizeObserver.disconnect();
+    container._graphResizeObserver = null;
+  }
+
   container.innerHTML = '';
   const nodes = graphData?.nodes || [];
   const edges = graphData?.edges || [];
@@ -22,6 +28,13 @@ export function renderNeighborGraph(container, graphData, onSelectNode) {
   const height = 420;
   const cx = width / 2;
   const cy = height / 2;
+
+  const computeHitRadius = () => {
+    const renderedWidth = container.clientWidth || width;
+    const scale = width / Math.max(renderedWidth, 240);
+    // Guarantee >= 44 CSS px diameter (22 CSS px radius) at every viewport width
+    return Math.max(22, Math.ceil(22 * scale));
+  };
 
   // Deterministic concentric rings by hop distance (0 = center, 1 = direct, 2+ = outer)
   const rings = new Map();
@@ -74,6 +87,9 @@ export function renderNeighborGraph(container, graphData, onSelectNode) {
 
   // Nodes layer
   const nodeGroup = document.createElementNS(svgNS, 'g');
+  const hitCircles = [];
+  const initialHitR = computeHitRadius();
+
   for (const node of nodes) {
     const pos = coords.get(node.id);
     if (!pos) continue;
@@ -84,13 +100,15 @@ export function renderNeighborGraph(container, graphData, onSelectNode) {
     g.setAttribute('role', 'button');
     g.setAttribute('aria-label', `${node.title} (${node.degree} links)`);
 
-    // Invisible 44px minimum hit target around each node
+    // Invisible dynamically-scaled >= 44 CSS px hit target
     const hit = document.createElementNS(svgNS, 'circle');
     hit.setAttribute('cx', pos.x.toFixed(1));
     hit.setAttribute('cy', pos.y.toFixed(1));
-    hit.setAttribute('r', '22');
+    hit.setAttribute('r', String(initialHitR));
     hit.setAttribute('fill', 'transparent');
+    hit.setAttribute('class', 'graph-node-hit');
     g.appendChild(hit);
+    hitCircles.push(hit);
 
     const radius = node.is_center ? 13 : Math.min(11, 7 + Math.min(node.degree, 4));
     const circle = document.createElementNS(svgNS, 'circle');
@@ -120,4 +138,15 @@ export function renderNeighborGraph(container, graphData, onSelectNode) {
   }
   svg.appendChild(nodeGroup);
   container.appendChild(svg);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(() => {
+      const nextR = String(computeHitRadius());
+      for (const hit of hitCircles) {
+        hit.setAttribute('r', nextR);
+      }
+    });
+    observer.observe(container);
+    container._graphResizeObserver = observer;
+  }
 }

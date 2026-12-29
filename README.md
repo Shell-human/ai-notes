@@ -29,7 +29,7 @@ INDEX.md        root index with [[wikilinks]]
 
 - **Obsidian-compatible canonical Markdown**: YAML frontmatter (`title`, `tags`, `aliases`, `created`, `updated`), code-block-aware `[[wikilinks]]`, full Unicode/CJK support, atomic disk writes (`temp + fsync + os.replace`).
 - **Incremental indexing & strict validation**: `stat (mtime_ns, size)` + SHA-256 cache scales effortlessly to 10k+ notes; validates frontmatter, ISO dates, unique titles/aliases, broken links, self-links, and shard thresholds.
-- **True three-way merge sync**: compares `base / vault / view` on every edit or delete. One-sided changes converge cleanly; concurrent edits return `409 Conflict` and preserve both versions with a unified diff for explicit resolution (`vault`, `view`, or `merged`).
+- **True three-way merge sync & 30-day Recently Deleted (`.trash/`)**: compares `base / vault / view` across `active / trashed / purged / absent` states. Deletes move notes to Obsidian-compatible `.trash/` for 30 days with 1-click Undo/Restore and auto-expiry; soft-delete-vs-edit and purge-vs-edit both surface as explicit `409 Conflict` preserving both versions.
 - **Built-in Apple HIG / Liquid Glass web view**:
   - Two-layer material discipline: Liquid Glass only on functional chrome (sidebar, sticky toolbar, compact tab bar); opaque semantic surfaces for reading, editing, lists, and sheets.
   - Adaptive compact (`< 900px` tab bar) and regular (`>= 900px` three-pane split view) layouts.
@@ -53,6 +53,10 @@ python3 .vault-tools/vault.py search "three-way merge"
 python3 .vault-tools/vault.py graph --center Architecture --depth 2 --limit 40
 python3 .vault-tools/vault.py stats
 python3 .vault-tools/vault.py conflicts
+python3 .vault-tools/vault.py trash list
+python3 .vault-tools/vault.py trash delete 10-notes/System-Design-Notes.md
+python3 .vault-tools/vault.py trash restore 10-notes/System-Design-Notes.md
+python3 .vault-tools/vault.py trash purge --expired
 
 # Tests, benchmark, commit pipeline, and verified backup
 python3 .vault-tools/tests/test_vault.py

@@ -1,13 +1,17 @@
-"""Three-way merge engine (base / vault / view), manifest, and conflict store.
+"""Three-way merge engine (base / vault / view), manifest, trash lifecycle, and conflict store.
 
-Sync contract (ARCHITECTURE.md):
-- Compare three versions per note: base (last sync), vault (canonical file), view (UI).
-- Only one side changed -> accept that side, advance base.
-- Both sides changed identically -> converged, advance base.
-- Both sides changed and differ -> explicit conflict keeping both versions; never
-  silently overwrite or silently diverge.
-- One side deleted, other changed -> explicit conflict.
-- Both deleted -> delete cleanly.
+Sync contract (ARCHITECTURE.md — mirrored by Muse Space):
+Each note has a lifecycle state in {active, trashed, purged, absent} plus canonical content hash.
+- Vault == View -> UNCHANGED (if == base) or CONVERGED (advance base).
+- Only one side changed -> apply that side's edit, soft-delete (trash), restore, or purge.
+- Both sides changed and differ -> EXPLICIT CONFLICT preserving both versions in
+  `.vault-state/conflicts.json`, never silently overwriting or silently discarding:
+  - Edit vs Edit -> conflict
+  - Soft-delete (trash) vs Edit -> conflict (preserves both versions)
+  - Permanent purge (manual or 30-day expiry) vs Edit -> conflict (preserves edited content
+    so user explicitly chooses Restore Edited Version or Confirm Permanent Delete)
+  - Permanent purge vs Restore -> conflict
+  - Brand-new creation (base=None) at a previously purged path -> clean create (clears tombstone)
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from typing import Any
 
 from .config import VaultConfig
 from .indexer import build_index
-from .models import MergeAction, MergeConflict, MergeResult
+from .models import MergeAction, MergeConflict, MergeResult, NoteLifecycle
 from .parser import parse_note_file
 from .storage import (
     hash_file,
@@ -31,13 +35,30 @@ from .storage import (
     write_json_atomic,
     write_text_atomic,
 )
+from .trash import (
+    clear_purged_tombstone,
+    find_trash_by_original_path,
+    load_trash_store,
+    purge_expired_trash,
+    put_in_trash,
+    read_trash_content,
+    remove_from_trash,
+)
 
 
-MANIFEST_SCHEMA_VERSION = 2
+MANIFEST_SCHEMA_VERSION = 3
 
 
 def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _infer_state(state: NoteLifecycle | str | None, content_hash: str | None) -> NoteLifecycle:
+    if isinstance(state, NoteLifecycle):
+        return state
+    if isinstance(state, str):
+        return NoteLifecycle(state)
+    return NoteLifecycle.ACTIVE if content_hash is not None else NoteLifecycle.ABSENT
 
 
 def _unified_diff(vault_content: str | None, view_content: str | None, path: str) -> str:
@@ -54,6 +75,36 @@ def _unified_diff(vault_content: str | None, view_content: str | None, path: str
     )
 
 
+def _conflict_reason(
+    base_state: NoteLifecycle,
+    vault_state: NoteLifecycle,
+    view_state: NoteLifecycle,
+) -> str:
+    if vault_state == NoteLifecycle.TRASHED and view_state == NoteLifecycle.ACTIVE:
+        return "moved to trash in vault, modified in view"
+    if view_state == NoteLifecycle.TRASHED and vault_state == NoteLifecycle.ACTIVE:
+        return "modified in vault, moved to trash in view"
+    if vault_state == NoteLifecycle.PURGED and view_state == NoteLifecycle.ACTIVE:
+        if base_state == NoteLifecycle.TRASHED:
+            return "permanently deleted in vault, restored in view"
+        return "permanently deleted in vault, modified in view"
+    if view_state == NoteLifecycle.PURGED and vault_state == NoteLifecycle.ACTIVE:
+        if base_state == NoteLifecycle.TRASHED:
+            return "restored in vault, permanently deleted in view"
+        return "modified in vault, permanently deleted in view"
+    if vault_state == NoteLifecycle.PURGED and view_state == NoteLifecycle.TRASHED:
+        return "permanently deleted in vault, still trashed in view"
+    if view_state == NoteLifecycle.PURGED and vault_state == NoteLifecycle.TRASHED:
+        return "still trashed in vault, permanently deleted in view"
+    if vault_state == NoteLifecycle.ABSENT and view_state == NoteLifecycle.ACTIVE:
+        return "deleted in vault, modified in view"
+    if view_state == NoteLifecycle.ABSENT and vault_state == NoteLifecycle.ACTIVE:
+        return "modified in vault, deleted in view"
+    if base_state == NoteLifecycle.ABSENT:
+        return "created independently in both vault and view with differing content"
+    return "modified independently in both vault and view"
+
+
 def three_way_compare(
     *,
     path: str,
@@ -63,70 +114,114 @@ def three_way_compare(
     base_content: str | None = None,
     vault_content: str | None = None,
     view_content: str | None = None,
+    base_state: NoteLifecycle | str | None = None,
+    vault_state: NoteLifecycle | str | None = None,
+    view_state: NoteLifecycle | str | None = None,
 ) -> MergeResult:
-    """Pure, deterministic three-way merge state machine for a single note."""
-    # Both sides absent
-    if vault_hash is None and view_hash is None:
-        if base_hash is None:
+    """Pure, deterministic 4-state three-way merge state machine for a single note."""
+    b_state = _infer_state(base_state, base_hash)
+    v_state = _infer_state(vault_state, vault_hash)
+    w_state = _infer_state(view_state, view_hash)
+
+    b_hash = base_hash if b_state in (NoteLifecycle.ACTIVE, NoteLifecycle.TRASHED) else None
+    v_hash = vault_hash if v_state in (NoteLifecycle.ACTIVE, NoteLifecycle.TRASHED) else None
+    w_hash = view_hash if w_state in (NoteLifecycle.ACTIVE, NoteLifecycle.TRASHED) else None
+
+    gone = (NoteLifecycle.ABSENT, NoteLifecycle.PURGED)
+
+    # Both sides gone (absent or purged)
+    if v_state in gone and w_state in gone:
+        if b_state in gone:
             return MergeResult(path=path, action=MergeAction.UNCHANGED)
         return MergeResult(path=path, action=MergeAction.DELETE_BOTH)
 
-    # Both sides present and identical
-    if vault_hash == view_hash:
-        action = MergeAction.UNCHANGED if vault_hash == base_hash else MergeAction.CONVERGED
+    # Brand-new creation at a previously purged path (no prior base!)
+    if b_state in gone and b_hash is None:
+        if v_state == NoteLifecycle.PURGED and w_state == NoteLifecycle.ACTIVE:
+            return MergeResult(
+                path=path,
+                action=MergeAction.TAKE_VIEW,
+                resolved_hash=w_hash,
+                resolved_content=view_content,
+            )
+        if w_state == NoteLifecycle.PURGED and v_state == NoteLifecycle.ACTIVE:
+            return MergeResult(
+                path=path,
+                action=MergeAction.TAKE_VAULT,
+                resolved_hash=v_hash,
+                resolved_content=vault_content,
+            )
+
+    b_sig = (b_state, b_hash)
+    v_sig = (v_state, v_hash)
+    w_sig = (w_state, w_hash)
+
+    # Both sides match in lifecycle state and hash
+    if v_sig == w_sig:
+        action = MergeAction.UNCHANGED if v_sig == b_sig else MergeAction.CONVERGED
         return MergeResult(
             path=path,
             action=action,
-            resolved_hash=vault_hash,
+            resolved_hash=v_hash,
             resolved_content=vault_content if vault_content is not None else view_content,
         )
 
-    vault_changed = vault_hash != base_hash
-    view_changed = view_hash != base_hash
+    vault_changed = v_sig != b_sig
+    view_changed = w_sig != b_sig
 
-    # Only view changed (vault matches base)
+    # Only view changed (vault still matches base)
     if not vault_changed and view_changed:
-        if view_hash is None:
-            return MergeResult(path=path, action=MergeAction.DELETE_VAULT)
-        return MergeResult(
-            path=path,
-            action=MergeAction.TAKE_VIEW,
-            resolved_hash=view_hash,
-            resolved_content=view_content,
-        )
+        if w_state == NoteLifecycle.TRASHED:
+            return MergeResult(
+                path=path,
+                action=MergeAction.TRASH_VAULT,
+                resolved_hash=w_hash or v_hash,
+                resolved_content=view_content if view_content is not None else vault_content,
+            )
+        if w_state == NoteLifecycle.ACTIVE:
+            act = MergeAction.RESTORE_VAULT if b_state == NoteLifecycle.TRASHED else MergeAction.TAKE_VIEW
+            return MergeResult(
+                path=path,
+                action=act,
+                resolved_hash=w_hash,
+                resolved_content=view_content,
+            )
+        return MergeResult(path=path, action=MergeAction.DELETE_VAULT)
 
-    # Only vault changed (view matches base)
+    # Only vault changed (view still matches base)
     if vault_changed and not view_changed:
-        if vault_hash is None:
-            return MergeResult(path=path, action=MergeAction.DELETE_VIEW)
-        return MergeResult(
-            path=path,
-            action=MergeAction.TAKE_VAULT,
-            resolved_hash=vault_hash,
-            resolved_content=vault_content,
-        )
+        if v_state == NoteLifecycle.TRASHED:
+            return MergeResult(
+                path=path,
+                action=MergeAction.TRASH_VIEW,
+                resolved_hash=v_hash,
+                resolved_content=vault_content,
+            )
+        if v_state == NoteLifecycle.ACTIVE:
+            act = MergeAction.RESTORE_VIEW if b_state == NoteLifecycle.TRASHED else MergeAction.TAKE_VAULT
+            return MergeResult(
+                path=path,
+                action=act,
+                resolved_hash=v_hash,
+                resolved_content=vault_content,
+            )
+        return MergeResult(path=path, action=MergeAction.DELETE_VIEW)
 
-    # Both sides changed and differ (includes create-create, edit-edit, edit-delete)
-    if vault_hash is None and view_hash is not None:
-        reason = "deleted in vault, modified in view"
-    elif view_hash is None and vault_hash is not None:
-        reason = "modified in vault, deleted in view"
-    elif base_hash is None:
-        reason = "created independently in both vault and view with differing content"
-    else:
-        reason = "modified independently in both vault and view"
-
+    # Both sides changed and differ -> EXPLICIT CONFLICT preserving both versions
     conflict = MergeConflict(
         path=path,
-        reason=reason,
-        base_hash=base_hash,
-        vault_hash=vault_hash,
-        view_hash=view_hash,
+        reason=_conflict_reason(b_state, v_state, w_state),
+        base_hash=b_hash,
+        vault_hash=v_hash,
+        view_hash=w_hash,
         base_content=base_content,
         vault_content=vault_content,
         view_content=view_content,
         detected_at=_utc_now(),
         diff=_unified_diff(vault_content, view_content, path),
+        base_state=b_state.value,
+        vault_state=v_state.value,
+        view_state=w_state.value,
     )
     return MergeResult(path=path, action=MergeAction.CONFLICT, conflict=conflict)
 
@@ -160,7 +255,7 @@ def delete_base_snapshot(config: VaultConfig, rel_path: str) -> None:
 
 
 def load_manifest(config: VaultConfig) -> dict[str, dict[str, str]]:
-    """Read .vault-manifest.json returning {rel_path: {title, hash}}."""
+    """Read active note entries from .vault-manifest.json returning {rel_path: {title, hash}}."""
     raw = read_json_safe(config.manifest_file, default={})
     if not isinstance(raw, dict):
         return {}
@@ -177,8 +272,38 @@ def load_manifest(config: VaultConfig) -> dict[str, dict[str, str]]:
     return out
 
 
+def _serialize_manifest(
+    config: VaultConfig,
+    active_notes: dict[str, dict[str, str]],
+) -> dict[str, Any]:
+    trash_items, purged = load_trash_store(config)
+    trash_map = {
+        entry.original_path: {
+            "id": entry.id,
+            "title": entry.title,
+            "hash": entry.hash,
+            "deleted_at": entry.deleted_at,
+            "expires_at": entry.expires_at,
+        }
+        for entry in sorted(trash_items.values(), key=lambda e: e.original_path)
+    }
+    purged_map = {k: v.to_dict() for k, v in sorted(purged.items())}
+    payload: dict[str, Any] = {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "generated_at": _utc_now(),
+        "count": len(active_notes),
+        "notes": dict(sorted(active_notes.items())),
+    }
+    if trash_map:
+        payload["trash"] = trash_map
+    if purged_map:
+        payload["purged"] = purged_map
+    return payload
+
+
 def write_manifest(config: VaultConfig, *, save_snapshots: bool = True) -> dict[str, dict[str, str]]:
-    """Generate .vault-manifest.json from current canonical vault files."""
+    """Generate .vault-manifest.json from current canonical vault + trash state."""
+    purge_expired_trash(config)
     data: dict[str, dict[str, str]] = {}
     for note_path in iter_note_paths(config):
         rec, _ = parse_note_file(config, note_path)
@@ -187,13 +312,7 @@ def write_manifest(config: VaultConfig, *, save_snapshots: bool = True) -> dict[
             text, _, _ = hash_file(note_path)
             save_base_snapshot(config, rec.path, text)
 
-    payload = {
-        "schema_version": MANIFEST_SCHEMA_VERSION,
-        "generated_at": _utc_now(),
-        "count": len(data),
-        "notes": data,
-    }
-    write_json_atomic(config.manifest_file, payload, indent=2)
+    write_json_atomic(config.manifest_file, _serialize_manifest(config, data), indent=2)
     return data
 
 
@@ -204,22 +323,19 @@ def update_manifest_entry(
     title: str | None = None,
     content: str | None = None,
 ) -> None:
-    """Update or remove a single note's base entry in .vault-manifest.json."""
+    """Update or remove a single note's active base entry in .vault-manifest.json."""
     current = load_manifest(config)
     if content is None:
         current.pop(rel_path, None)
         delete_base_snapshot(config, rel_path)
     else:
         digest = hash_text(content)
-        current[rel_path] = {"title": title or current.get(rel_path, {}).get("title", ""), "hash": digest}
+        current[rel_path] = {
+            "title": title or current.get(rel_path, {}).get("title", ""),
+            "hash": digest,
+        }
         save_base_snapshot(config, rel_path, content)
-    payload = {
-        "schema_version": MANIFEST_SCHEMA_VERSION,
-        "generated_at": _utc_now(),
-        "count": len(current),
-        "notes": dict(sorted(current.items())),
-    }
-    write_json_atomic(config.manifest_file, payload, indent=2)
+    write_json_atomic(config.manifest_file, _serialize_manifest(config, current), indent=2)
 
 
 def load_conflicts(config: VaultConfig) -> dict[str, MergeConflict]:
@@ -265,29 +381,60 @@ def clear_conflict(config: VaultConfig, rel_path: str) -> bool:
     return False
 
 
+def _inspect_vault_side(
+    config: VaultConfig,
+    rel_posix: str,
+) -> tuple[NoteLifecycle, str | None, str | None, str | None]:
+    """Return (lifecycle, hash, content, trash_id) for `rel_posix` on the vault side."""
+    target = config.root / rel_posix
+    if target.is_file():
+        text, digest, _ = hash_file(target)
+        return NoteLifecycle.ACTIVE, digest, text, None
+
+    trashed = find_trash_by_original_path(config, rel_posix)
+    if trashed is not None:
+        text = read_trash_content(config, trashed.id)
+        return NoteLifecycle.TRASHED, trashed.hash, text, trashed.id
+
+    _, purged = load_trash_store(config)
+    if rel_posix in purged:
+        return NoteLifecycle.PURGED, None, None, None
+
+    return NoteLifecycle.ABSENT, None, None, None
+
+
 def apply_view_write(
     config: VaultConfig,
     rel_path: str,
     *,
     view_content: str | None,
     base_hash: str | None,
+    base_state: NoteLifecycle | str | None = None,
+    view_state: NoteLifecycle | str | None = None,
     title_hint: str | None = None,
 ) -> MergeResult:
-    """Execute a three-way-safe write (or delete when view_content is None) from a View.
+    """Execute a three-way-safe write, soft-delete (trash), restore, or purge from a View.
 
-    If the canonical file on disk moved away from `base_hash` and differs from `view_content`,
-    the canonical file is NOT overwritten; an explicit MergeConflict is stored and returned.
+    If the canonical vault side moved away from `(base_state, base_hash)` and differs
+    from the view change, the canonical vault is NOT overwritten; an explicit
+    MergeConflict preserving both versions is stored and returned.
     """
+    purge_expired_trash(config)
     target = resolve_note_path(config, rel_path, allow_missing=True)
     rel_posix = target.relative_to(config.root).as_posix()
 
-    vault_content: str | None = None
-    vault_hash: str | None = None
-    if target.is_file():
-        vault_content, vault_hash, _ = hash_file(target)
+    vault_lifecycle, vault_hash, vault_content, vault_trash_id = _inspect_vault_side(config, rel_posix)
 
     normalized_view = normalize_newlines(view_content) if view_content is not None else None
     view_hash = hash_text(normalized_view) if normalized_view is not None else None
+
+    resolved_view_state = _infer_state(view_state, view_hash)
+    if resolved_view_state == NoteLifecycle.TRASHED and view_hash is None:
+        # Soft-delete request without passing full body uses base_hash / vault_hash
+        view_hash = base_hash or vault_hash
+        normalized_view = vault_content
+
+    resolved_base_state = _infer_state(base_state, base_hash)
     base_content = load_base_snapshot(config, rel_posix)
 
     result = three_way_compare(
@@ -298,13 +445,19 @@ def apply_view_write(
         base_content=base_content,
         vault_content=vault_content,
         view_content=normalized_view,
+        base_state=resolved_base_state,
+        vault_state=vault_lifecycle,
+        view_state=resolved_view_state,
     )
 
     if result.action == MergeAction.CONFLICT and result.conflict is not None:
         record_conflict(config, result.conflict)
         return result
 
-    if result.action == MergeAction.TAKE_VIEW and normalized_view is not None:
+    if result.action in (MergeAction.TAKE_VIEW, MergeAction.RESTORE_VAULT) and normalized_view is not None:
+        if vault_trash_id is not None:
+            remove_from_trash(config, vault_trash_id, record_tombstone=False)
+        clear_purged_tombstone(config, rel_posix)
         write_text_atomic(target, normalized_view)
         rec, _ = parse_note_file(config, target)
         update_manifest_entry(config, rel_posix, title=title_hint or rec.title, content=normalized_view)
@@ -312,7 +465,10 @@ def apply_view_write(
         build_index(config, write=True)
         return result
 
-    if result.action == MergeAction.DELETE_VAULT:
+    if result.action == MergeAction.TRASH_VAULT:
+        content_to_trash = vault_content if vault_content is not None else normalized_view
+        if content_to_trash is not None:
+            put_in_trash(config, original_path=rel_posix, content=content_to_trash)
         if target.is_file():
             target.unlink()
         update_manifest_entry(config, rel_posix, content=None)
@@ -320,10 +476,26 @@ def apply_view_write(
         build_index(config, write=True)
         return result
 
+    if result.action == MergeAction.DELETE_VAULT:
+        if vault_trash_id is not None:
+            remove_from_trash(config, vault_trash_id, record_tombstone=True, reason="manual")
+        elif target.is_file():
+            # Direct permanent delete outside trash still leaves a tombstone via temp trash entry
+            content_old, _, _ = hash_file(target)
+            entry = put_in_trash(config, original_path=rel_posix, content=content_old)
+            remove_from_trash(config, entry.id, record_tombstone=True, reason="manual")
+            target.unlink()
+        update_manifest_entry(config, rel_posix, content=None)
+        clear_conflict(config, rel_posix)
+        build_index(config, write=True)
+        return result
+
     if result.action in (MergeAction.CONVERGED, MergeAction.UNCHANGED):
-        if vault_content is not None:
+        if vault_lifecycle == NoteLifecycle.ACTIVE and vault_content is not None:
             rec, _ = parse_note_file(config, target)
             update_manifest_entry(config, rel_posix, title=rec.title, content=vault_content)
+        elif vault_lifecycle == NoteLifecycle.TRASHED:
+            update_manifest_entry(config, rel_posix, content=None)
         clear_conflict(config, rel_posix)
         return result
 
@@ -339,19 +511,24 @@ def reconcile_vault_with_view(
     config: VaultConfig,
     view_notes: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    """Reconcile a batch of view states against manifest base & canonical vault files.
+    """Reconcile a batch of view states against manifest base & canonical vault + trash.
 
-    `view_notes` maps rel_path -> {"content": str | None, "base_hash": str | None}.
-    Returns a structured sync summary with applied changes and conflicts.
+    `view_notes` maps rel_path -> {
+        "content": str | None,
+        "base_hash": str | None,
+        "base_state": "active" | "trashed" | "purged" | "absent" (optional),
+        "state": "active" | "trashed" | "purged" | "absent" (optional),
+    }.
     """
+    purge_expired_trash(config)
     manifest = load_manifest(config)
-    vault_files: dict[str, tuple[str, str]] = {}
-    for note_path in iter_note_paths(config):
-        rel = note_path.relative_to(config.root).as_posix()
-        text, digest, _ = hash_file(note_path)
-        vault_files[rel] = (text, digest)
+    trash_items, purged = load_trash_store(config)
+    vault_active = {p.relative_to(config.root).as_posix() for p in iter_note_paths(config)}
+    vault_trashed = {e.original_path for e in trash_items.values()}
 
-    all_paths = sorted(set(manifest.keys()) | set(vault_files.keys()) | set(view_notes.keys()))
+    all_paths = sorted(
+        set(manifest.keys()) | vault_active | vault_trashed | set(purged.keys()) | set(view_notes.keys())
+    )
     results: list[MergeResult] = []
     conflicts_found: list[MergeConflict] = []
 
@@ -362,29 +539,31 @@ def reconcile_vault_with_view(
 
         if v_entry is not None:
             base_hash = v_entry.get("base_hash", manifest_base_hash)
-            view_content = v_entry.get("content")
             res = apply_view_write(
                 config,
                 rel_path,
-                view_content=view_content,
+                view_content=v_entry.get("content"),
                 base_hash=base_hash,
+                base_state=v_entry.get("base_state"),
+                view_state=v_entry.get("state"),
             )
             results.append(res)
             if res.conflict:
                 conflicts_found.append(res.conflict)
         else:
-            # Note not touched by view payload; check vault vs manifest base
-            vault_pair = vault_files.get(rel_path)
-            vault_hash = vault_pair[1] if vault_pair else None
-            vault_content = vault_pair[0] if vault_pair else None
+            v_lifecycle, v_hash, v_content, _ = _inspect_vault_side(config, rel_path)
+            b_state = NoteLifecycle.ACTIVE if manifest_base_hash else NoteLifecycle.ABSENT
             res = three_way_compare(
                 path=rel_path,
                 base_hash=manifest_base_hash,
-                vault_hash=vault_hash,
+                vault_hash=v_hash,
                 view_hash=manifest_base_hash,
                 base_content=load_base_snapshot(config, rel_path),
-                vault_content=vault_content,
+                vault_content=v_content,
                 view_content=load_base_snapshot(config, rel_path),
+                base_state=b_state,
+                vault_state=v_lifecycle,
+                view_state=b_state,
             )
             results.append(res)
 
@@ -410,27 +589,53 @@ def resolve_conflict(
         raise KeyError(f"No active conflict for {rel_path}")
 
     target = resolve_note_path(config, rel_path, allow_missing=True)
+    existing_trash = find_trash_by_original_path(config, rel_path)
 
     if strategy == "vault":
-        chosen = conflict.vault_content
+        chosen_state = NoteLifecycle(conflict.vault_state)
+        chosen_content = conflict.vault_content
     elif strategy == "view":
-        chosen = conflict.view_content
+        chosen_state = NoteLifecycle(conflict.view_state)
+        chosen_content = conflict.view_content
     elif strategy == "merged":
         if merged_content is None:
             raise ValueError("merged_content is required when strategy='merged'")
-        chosen = normalize_newlines(merged_content)
+        chosen_state = NoteLifecycle.ACTIVE
+        chosen_content = normalize_newlines(merged_content)
     else:
         raise ValueError(f"Invalid conflict resolution strategy: {strategy!r}")
 
-    if chosen is None:
+    final_hash: str | None = None
+    trashed_entry_id: str | None = None
+
+    if chosen_state == NoteLifecycle.TRASHED:
+        content_to_trash = chosen_content or conflict.vault_content or conflict.view_content
+        if existing_trash is None and content_to_trash is not None:
+            entry = put_in_trash(config, original_path=rel_path, content=content_to_trash)
+            trashed_entry_id = entry.id
+            final_hash = entry.hash
+        elif existing_trash is not None:
+            trashed_entry_id = existing_trash.id
+            final_hash = existing_trash.hash
         if target.is_file():
             target.unlink()
         update_manifest_entry(config, rel_path, content=None)
-        final_hash = None
+    elif chosen_state in (NoteLifecycle.PURGED, NoteLifecycle.ABSENT) or chosen_content is None:
+        if existing_trash is not None:
+            remove_from_trash(config, existing_trash.id, record_tombstone=True, reason="conflict_resolved")
+        elif target.is_file():
+            text_old, _, _ = hash_file(target)
+            entry = put_in_trash(config, original_path=rel_path, content=text_old)
+            remove_from_trash(config, entry.id, record_tombstone=True, reason="conflict_resolved")
+            target.unlink()
+        update_manifest_entry(config, rel_path, content=None)
     else:
-        write_text_atomic(target, chosen)
+        if existing_trash is not None:
+            remove_from_trash(config, existing_trash.id, record_tombstone=False)
+        clear_purged_tombstone(config, rel_path)
+        write_text_atomic(target, chosen_content)
         rec, _ = parse_note_file(config, target)
-        update_manifest_entry(config, rel_path, title=rec.title, content=chosen)
+        update_manifest_entry(config, rel_path, title=rec.title, content=chosen_content)
         final_hash = rec.hash
 
     clear_conflict(config, rel_path)
@@ -438,6 +643,8 @@ def resolve_conflict(
     return {
         "path": rel_path,
         "strategy": strategy,
+        "state": chosen_state.value,
         "resolved_hash": final_hash,
-        "deleted": chosen is None,
+        "trash_id": trashed_entry_id,
+        "deleted": chosen_state in (NoteLifecycle.PURGED, NoteLifecycle.ABSENT, NoteLifecycle.TRASHED),
     }

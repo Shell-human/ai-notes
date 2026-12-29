@@ -17,13 +17,15 @@ const ICONS = {
   check: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>',
   alert: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.2 17.5 16H2.5L10 3.2z"/><path d="M10 8v3.5M10 14h.01"/></svg>',
   link: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 11.5 11.5 8.5"/><path d="M7.5 14.5 6 16a2.8 2.8 0 0 1-4-4l1.5-1.5M12.5 5.5 14 4a2.8 2.8 0 1 1 4 4l-1.5 1.5"/></svg>',
+  clock: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.5 1.5"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/></svg>',
 };
 
 const STATIC_SNAPSHOT = typeof window !== 'undefined' ? window.__AI_NOTES_SNAPSHOT__ || null : null;
 const IS_STATIC = Boolean(STATIC_SNAPSHOT);
 
 const state = {
-  view: 'notes',            // 'notes' | 'graph' | 'vault'
+  view: 'notes',            // 'notes' | 'graph' | 'vault' | 'trash'
   folder: '__all__',        // '__all__' | '00-inbox' | '10-notes' | ... | ''
   tag: null,
   sort: 'updated',
@@ -41,6 +43,9 @@ const state = {
   graphCenter: null,
   graphData: null,
   validation: null,
+  trash: null,
+  activeTrashPreview: null,
+  pendingPurge: null,       // { mode: 'single', item } | { mode: 'empty' }
   activeConflict: null,
   statusTimer: null,
 };
@@ -62,19 +67,34 @@ function folderLabel(key) {
   return match ? match.label : key || 'System';
 }
 
-function showStatus(message, tone = 'ok') {
+function showStatus(message, tone = 'ok', action = null) {
   const banner = el('status-banner');
   if (!banner) return;
   clearTimeout(state.statusTimer);
   banner.className = `status-banner status-banner--${tone}`;
-  banner.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" class="btn btn--plain btn--inline" id="btn-dismiss-status">Done</button>`;
+  const actionBtn = action
+    ? `<button type="button" class="btn btn--tinted btn--compact" id="btn-status-action">${escapeHtml(action.label)}</button>`
+    : '';
+  banner.innerHTML = `
+    <span>${escapeHtml(message)}</span>
+    <div class="status-banner-actions">
+      ${actionBtn}
+      <button type="button" class="btn btn--plain btn--inline" id="btn-dismiss-status">Done</button>
+    </div>
+  `;
   banner.hidden = false;
+  if (action) {
+    el('btn-status-action')?.addEventListener('click', () => {
+      banner.hidden = true;
+      action.onClick();
+    });
+  }
   el('btn-dismiss-status')?.addEventListener('click', () => {
     banner.hidden = true;
   });
   state.statusTimer = setTimeout(() => {
     banner.hidden = true;
-  }, 5500);
+  }, action ? 8000 : 5500);
 }
 
 /* ---------- Data Client (Live API + Static Snapshot Fallback) ---------- */
@@ -265,6 +285,24 @@ async function fetchValidation() {
   return res.data;
 }
 
+async function fetchTrashList() {
+  if (IS_STATIC) return STATIC_SNAPSHOT.trash || { retention_days: 30, count: 0, items: [] };
+  const res = await apiFetch('/api/trash');
+  if (!res.ok) throw new Error(res.data.error || 'Unable to load Recently Deleted');
+  return res.data;
+}
+
+async function fetchTrashDetail(trashId) {
+  if (IS_STATIC) {
+    const item = (STATIC_SNAPSHOT.trash?.items || []).find((i) => i.id === trashId);
+    const c = STATIC_SNAPSHOT.trash_contents?.[trashId] || { raw: '', body: '', frontmatter: {} };
+    return { item, ...c };
+  }
+  const res = await apiFetch(`/api/trash/${encodeURIComponent(trashId)}`);
+  if (!res.ok) throw new Error(res.data.error || 'Unable to open deleted note');
+  return res.data;
+}
+
 /* ---------- Rendering ---------- */
 
 function syncBadges() {
@@ -289,6 +327,11 @@ function syncBadges() {
   if (sbHealth) {
     sbHealth.textContent = String(alertTotal);
     sbHealth.hidden = alertTotal === 0;
+  }
+
+  const sbTrash = el('sidebar-trash-count');
+  if (sbTrash) {
+    sbTrash.textContent = String(state.vault?.trash_count || 0);
   }
 }
 
@@ -369,7 +412,7 @@ function renderSidebar() {
       (t === 'notes' && state.view === 'notes' && state.folder !== '00-inbox') ||
       (t === 'inbox' && state.view === 'notes' && state.folder === '00-inbox') ||
       (t === 'graph' && state.view === 'graph') ||
-      (t === 'vault' && state.view === 'vault');
+      (t === 'vault' && (state.view === 'vault' || state.view === 'trash'));
     if (isCurrent) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   });
@@ -407,10 +450,10 @@ function renderNoteList() {
         : 'Create a note with valid frontmatter and connect it with [[wikilinks]].';
     const actionBtn = IS_STATIC
       ? ''
-      : `<button class="btn btn--prominent btn--compact" type="button" id="btn-empty-create">Create Note</button>`;
+      : `<button class="btn btn--tinted btn--compact" type="button" id="btn-empty-create">Create Note</button>`;
 
     listEl.innerHTML = `
-      <div class="empty-state">
+      <div class="empty-state list-empty-desktop-minimal">
         <span class="empty-state-icon">${folderIcon(state.folder)}</span>
         <h2 class="t-title-3">${escapeHtml(emptyTitle)}</h2>
         <p class="t-subhead t-secondary">${escapeHtml(emptyDesc)}</p>
@@ -465,8 +508,10 @@ function updateDetailToolbar() {
   const isNoteView = state.view === 'notes';
   const hasNote = isNoteView && Boolean(state.detail);
   const editing = hasNote && state.mode === 'edit' && !IS_STATIC;
+  const hasConflict = hasNote && Boolean(state.detail?.conflict);
 
-  el('detail-mode-wrap').hidden = !hasNote || IS_STATIC;
+  // Hide Read/Edit segmented toggle during Edit mode (Cancel + Save Changes already govern exit)
+  el('detail-mode-wrap').hidden = !hasNote || IS_STATIC || editing;
   el('btn-toggle-inspector').hidden = !hasNote;
   el('btn-toggle-inspector').setAttribute('aria-pressed', String(state.inspectorOpen));
 
@@ -475,12 +520,19 @@ function updateDetailToolbar() {
 
   el('btn-cancel-edit').hidden = !editing;
   el('btn-save-note').hidden = !editing;
-  el('btn-new-note').hidden = editing || IS_STATIC;
+  // Keep <= 1 prominent CTA per screen: hide toolbar New Note in Edit, Vault Health, and Trash;
+  // demote New Note to tinted when a note's Conflict Resolution callout holds the primary focus.
+  const newBtn = el('btn-new-note');
+  newBtn.hidden = editing || IS_STATIC || state.view === 'vault' || state.view === 'trash';
+  newBtn.classList.toggle('btn--prominent', !hasConflict);
+  newBtn.classList.toggle('btn--tinted', hasConflict);
 
   if (state.view === 'graph') {
     el('detail-toolbar-title').textContent = 'Neighbor Graph';
   } else if (state.view === 'vault') {
     el('detail-toolbar-title').textContent = 'Vault Health';
+  } else if (state.view === 'trash') {
+    el('detail-toolbar-title').textContent = 'Recently Deleted';
   } else if (hasNote) {
     el('detail-toolbar-title').textContent = state.detail.note.title;
   } else {
@@ -565,15 +617,29 @@ function renderNoteDetail() {
 
   if (!state.detail) {
     el('inspector-column').hidden = true;
+    const isEmptyFolder = state.notes.length === 0;
+    const folderTitle = state.tag ? `#${state.tag}` : folderLabel(state.folder);
+    const emptyTitle = isEmptyFolder
+      ? (state.query.trim()
+          ? 'No Matching Notes'
+          : state.folder === '00-inbox'
+            ? 'Inbox Is Clear'
+            : `No Notes in ${folderTitle}`)
+      : 'Select a Note';
+    const emptyDesc = isEmptyFolder
+      ? (state.query.trim()
+          ? 'Try another search query or clear your active filter.'
+          : state.folder === '00-inbox'
+            ? 'New ideas captured here can be archived into Notes, Projects, or People.'
+            : 'Use New Note in the toolbar to start writing with frontmatter and [[wikilinks]].')
+      : 'Choose a note from the list to read its content, follow [[wikilinks]], or inspect backlinks.';
     container.innerHTML = `
       <div class="empty-state">
-        <span class="empty-state-icon">${ICONS.notes}</span>
-        <h2 class="t-title-2">Select a Note</h2>
-        <p class="t-subhead t-secondary">Choose a note from the list to read its content, follow [[wikilinks]], or inspect backlinks.</p>
-        ${IS_STATIC ? '' : '<button type="button" class="btn btn--prominent" id="btn-detail-empty-new">New Note</button>'}
+        <span class="empty-state-icon">${isEmptyFolder ? folderIcon(state.folder) : ICONS.notes}</span>
+        <h2 class="t-title-2">${escapeHtml(emptyTitle)}</h2>
+        <p class="t-subhead t-secondary">${escapeHtml(emptyDesc)}</p>
       </div>
     `;
-    el('btn-detail-empty-new')?.addEventListener('click', () => openNewNoteSheet());
     return;
   }
 
@@ -585,12 +651,13 @@ function renderNoteDetail() {
       ? `<span class="status-pill status-pill--info">${ICONS.link}Read-Only Snapshot</span>`
       : `<span class="status-pill status-pill--ok">${ICONS.check}Synced</span>`;
 
+  const capSentence = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
   const conflictCallout = d.conflict
     ? `
       <div class="note-conflict-callout">
         <div>
           <p class="t-headline">Three-Way Merge Conflict</p>
-          <p class="t-footnote t-secondary">${escapeHtml(d.conflict.reason)}. Both versions are preserved.</p>
+          <p class="t-footnote t-secondary">${escapeHtml(capSentence(d.conflict.reason))}. Both versions are preserved.</p>
         </div>
         <button type="button" class="btn btn--prominent btn--compact" id="btn-open-conflict">Resolve Conflict</button>
       </div>
@@ -659,7 +726,7 @@ function renderNoteDetail() {
           <button type="button" class="btn btn--tinted btn--compact" id="btn-footer-edit">Edit Note</button>
           ${n.folder === '00-inbox' ? '<button type="button" class="btn btn--tinted btn--compact" id="btn-footer-archive">Archive Note</button>' : ''}
           <button type="button" class="btn btn--tinted btn--compact" id="btn-footer-graph">Show in Graph</button>
-          ${n.path !== 'INDEX.md' && n.path !== 'ARCHITECTURE.md' ? '<button type="button" class="btn btn--plain btn--compact" id="btn-footer-delete" style="color:var(--red-text)">Delete Note</button>' : ''}
+          ${n.path !== 'INDEX.md' && n.path !== 'ARCHITECTURE.md' ? '<button type="button" class="btn btn--plain btn--compact" id="btn-footer-delete" style="color:var(--red-text)">Move to Trash</button>' : ''}
         </div>
       </div>
     `;
@@ -726,6 +793,16 @@ async function renderGraphView() {
   const data = await fetchGraph();
   state.graphData = data;
 
+  // Populate focal-note switcher in Graph view
+  const centerSelect = el('graph-center-select');
+  if (centerSelect) {
+    const titles = Array.from(new Set(state.allNotesLookup.keys())).sort((a, b) => a.localeCompare(b));
+    centerSelect.innerHTML = titles
+      .map((t) => `<option value="${escapeHtml(t)}" ${t === data.center ? 'selected' : ''}>${escapeHtml(t)}</option>`)
+      .join('');
+    centerSelect.hidden = titles.length === 0;
+  }
+
   const wrap = el('graph-canvas-wrap');
   const selectedCard = el('graph-selected-card');
   selectedCard.hidden = true;
@@ -734,7 +811,7 @@ async function renderGraphView() {
     selectedCard.hidden = false;
     selectedCard.innerHTML = `
       <div>
-        <p class="t-footnote t-secondary">${escapeHtml(folderLabel(node.folder))} · ${node.degree} links</p>
+        <p class="t-footnote t-secondary">${escapeHtml(folderLabel(node.folder))} · ${node.degree} ${node.degree === 1 ? 'link' : 'links'}</p>
         <h2 class="t-title-3">${escapeHtml(node.title)}</h2>
       </div>
       <div class="graph-controls-row">
@@ -753,8 +830,10 @@ async function renderGraphView() {
   });
 
   const capNote = data.truncated ? ` (capped from ${data.total_eligible})` : '';
+  const nodeWord = data.nodes.length === 1 ? 'node' : 'nodes';
+  const edgeWord = data.edges.length === 1 ? 'edge' : 'edges';
   el('graph-meta').textContent =
-    `Center: ${data.center || 'None'} · Showing ${data.nodes.length} nodes${capNote}, ${data.edges.length} edges`;
+    `Center: ${data.center || 'None'} · Showing ${data.nodes.length} ${nodeWord}${capNote}, ${data.edges.length} ${edgeWord}`;
 }
 
 async function renderVaultHealthView() {
@@ -850,6 +929,15 @@ async function renderVaultHealthView() {
     </div>
 
     ${conflictsHtml}
+
+    <p class="list-section-header">Recovery</p>
+    <div class="list">
+      <button type="button" class="list-row" id="btn-vault-open-trash">
+        <span>Recently Deleted</span>
+        <span class="t-secondary">${summary.trash_count || 0} ${summary.trash_count === 1 ? 'note' : 'notes'} <span class="chevron" aria-hidden="true">›</span></span>
+      </button>
+    </div>
+
     ${diagnosticsHtml}
 
     <p class="list-section-header">Three-Way Merge Manifest</p>
@@ -889,6 +977,133 @@ async function renderVaultHealthView() {
       }
     });
   });
+
+  el('btn-vault-open-trash')?.addEventListener('click', () => {
+    state.view = 'trash';
+    refreshView();
+  });
+}
+
+async function renderTrashView() {
+  updateDetailToolbar();
+  const data = await fetchTrashList();
+  state.trash = data;
+
+  el('trash-retention-copy').textContent =
+    `Notes stay here for ${data.retention_days} days before they are permanently deleted.`;
+  const emptyBtn = el('btn-empty-trash');
+  emptyBtn.hidden = IS_STATIC || !data.items.length;
+
+  const container = el('trash-content');
+  if (!data.items.length) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <span class="empty-state-icon">${ICONS.trash}</span>
+        <h2 class="t-title-3">Recently Deleted Is Empty</h2>
+        <p class="t-subhead t-secondary">Notes you delete stay here for ${data.retention_days} days so you can restore them anytime.</p>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = `
+    <p class="list-section-header">Deleted Notes (${data.items.length})</p>
+    <div class="list">
+      ${data.items
+        .map((item) => {
+          const days = item.days_remaining;
+          const daysText = days === 1 ? '1 day left' : `${days} days left`;
+          const pillCls = days <= 5 ? 'status-pill--warn' : 'status-pill--info';
+          return `
+            <div class="list-row trash-row">
+              <button type="button" class="list-row note-row" style="padding:0;min-height:44px;flex:1" data-trash-preview="${escapeHtml(item.id)}">
+                <div class="note-row-top">
+                  <span class="note-row-title">${escapeHtml(item.title)}</span>
+                </div>
+                ${item.excerpt ? `<span class="note-row-excerpt">${escapeHtml(item.excerpt)}</span>` : ''}
+                <div class="note-row-meta">
+                  <span>${escapeHtml(folderLabel(item.folder))}</span>
+                  <span>· ${escapeHtml(item.original_path)}</span>
+                </div>
+              </button>
+              <div class="trash-row-actions">
+                <span class="status-pill ${pillCls}">${ICONS.clock}${escapeHtml(daysText)}</span>
+                ${IS_STATIC ? '' : `<button type="button" class="btn btn--tinted btn--compact" data-trash-restore="${escapeHtml(item.id)}">Restore</button>`}
+              </div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+
+  container.querySelectorAll('[data-trash-preview]').forEach((btn) => {
+    btn.addEventListener('click', () => openTrashPreviewSheet(btn.dataset.trashPreview));
+  });
+  container.querySelectorAll('[data-trash-restore]').forEach((btn) => {
+    btn.addEventListener('click', () => restoreTrashedNote(btn.dataset.trashRestore));
+  });
+}
+
+async function openTrashPreviewSheet(trashId) {
+  try {
+    const detail = await fetchTrashDetail(trashId);
+    state.activeTrashPreview = detail;
+    const item = detail.item;
+    const days = item.days_remaining;
+    const daysText = days === 1 ? '1 day left' : `${days} days left`;
+    const pillCls = days <= 5 ? 'status-pill--warn' : 'status-pill--info';
+
+    const deletedDate = item.deleted_at ? item.deleted_at.slice(0, 10) : '';
+    el('sheet-trash-preview-title').textContent = item.title;
+    el('trash-preview-meta').innerHTML = `
+      <span class="t-footnote t-secondary">${escapeHtml(item.original_path)}</span>
+      ${deletedDate ? `<span class="t-footnote t-secondary">· Deleted ${escapeHtml(deletedDate)}</span>` : ''}
+      <span class="t-footnote t-secondary">· ${item.words} ${item.words === 1 ? 'word' : 'words'}</span>
+      <span class="status-pill ${pillCls}">${ICONS.clock}${escapeHtml(daysText)}</span>
+    `;
+    el('trash-preview-body').innerHTML = renderMarkdown(detail.body, state.allNotesLookup);
+    el('btn-trash-preview-restore').hidden = IS_STATIC;
+    el('trash-preview-footer').hidden = IS_STATIC;
+    openSheet('sheet-trash-preview');
+  } catch (err) {
+    showStatus(err.message || 'Unable to preview deleted note', 'error');
+  }
+}
+
+async function restoreTrashedNote(trashId) {
+  if (IS_STATIC) return;
+  const res = await apiFetch(`/api/trash/${encodeURIComponent(trashId)}/restore`, {
+    method: 'POST',
+    body: '{}',
+  });
+  if (!res.ok) {
+    showStatus(res.data.error || 'Unable to restore note', 'error');
+    return;
+  }
+  closeSheets();
+  showStatus(`Restored "${res.data.detail.note.title}".`, 'ok');
+  state.view = 'notes';
+  state.folder = res.data.detail.note.folder || '__all__';
+  await refreshMetadataOnly();
+  await openNote(res.data.detail.note.path, true);
+}
+
+function openPurgeSheet(pending) {
+  state.pendingPurge = pending;
+  if (pending.mode === 'empty') {
+    const count = state.trash?.count || 0;
+    el('sheet-purge-title').textContent = `Empty Recently Deleted?`;
+    el('purge-confirm-desc').textContent =
+      `This permanently deletes all ${count} ${count === 1 ? 'note' : 'notes'} from Recently Deleted. This cannot be undone from the app.`;
+    el('btn-confirm-purge').textContent = 'Empty Trash';
+  } else {
+    el('sheet-purge-title').textContent = 'Delete Permanently?';
+    el('purge-confirm-desc').textContent =
+      `"${pending.item.title}" will be permanently removed from Recently Deleted. This cannot be undone from the app.`;
+    el('btn-confirm-purge').textContent = 'Delete Permanently';
+  }
+  openSheet('sheet-purge');
 }
 
 /* ---------- Navigation & State Actions ---------- */
@@ -907,6 +1122,7 @@ async function openNote(relPath, activateMobileDetail = false) {
     el('view-note').hidden = false;
     el('view-graph').hidden = true;
     el('view-vault').hidden = true;
+    el('view-trash').hidden = true;
     renderSidebar();
     renderNoteList();
     renderNoteDetail();
@@ -980,6 +1196,7 @@ async function refreshView() {
   el('view-note').hidden = state.view !== 'notes';
   el('view-graph').hidden = state.view !== 'graph';
   el('view-vault').hidden = state.view !== 'vault';
+  el('view-trash').hidden = state.view !== 'trash';
 
   try {
     state.vault = await fetchVaultSummary();
@@ -1006,6 +1223,8 @@ async function refreshView() {
       await renderGraphView();
     } else if (state.view === 'vault') {
       await renderVaultHealthView();
+    } else if (state.view === 'trash') {
+      await renderTrashView();
     }
     const workspace = el('workspace-main');
     if (workspace) workspace.scrollTop = 0;
@@ -1054,16 +1273,54 @@ function openArchiveSheet() {
 
 function openDeleteSheet() {
   if (!state.detail || IS_STATIC) return;
-  el('delete-note-desc').textContent = `Remove "${state.detail.note.title}" (${state.detail.note.path}) from the vault. Git history retains previous commits.`;
+  const days = state.vault?.trash_retention_days || 30;
+  el('delete-note-desc').textContent = `"${state.detail.note.title}" will stay in Recently Deleted for ${days} days and can be restored anytime.`;
   openSheet('sheet-delete');
+}
+
+function renderColorizedDiff(diffText) {
+  if (!diffText || !diffText.trim()) {
+    return '<span class="t-secondary">No line differences available.</span>';
+  }
+  return diffText
+    .split('\n')
+    .map((line) => {
+      let cls = 'diff-line';
+      if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
+        cls += ' diff-line--meta';
+      } else if (line.startsWith('+')) {
+        cls += ' diff-line--add';
+      } else if (line.startsWith('-')) {
+        cls += ' diff-line--del';
+      }
+      return `<span class="${cls}">${escapeHtml(line)}</span>`;
+    })
+    .join('');
 }
 
 function openConflictSheet(conflict) {
   state.activeConflict = conflict;
-  el('conflict-reason').textContent = `${conflict.path} — ${conflict.reason}. Base ${conflict.base_hash || 'none'} · Vault ${conflict.vault_hash || 'deleted'} · View ${conflict.view_hash || 'deleted'}`;
-  el('conflict-vault-pre').textContent = conflict.vault_content ?? '(Deleted in vault)';
-  el('conflict-view-pre').textContent = conflict.view_content ?? '(Deleted in view)';
-  el('conflict-diff-pre').textContent = conflict.diff || 'No line diff available.';
+  const vState = conflict.vault_state || 'active';
+  const wState = conflict.view_state || 'active';
+  const reasonCap = conflict.reason ? conflict.reason.charAt(0).toUpperCase() + conflict.reason.slice(1) : 'Sync conflict';
+  el('conflict-reason').textContent = `${conflict.path} — ${reasonCap}. Base ${conflict.base_hash || 'none'} · Vault ${vState} · View ${wState}.`;
+  el('conflict-vault-pre').textContent =
+    vState === 'purged'
+      ? '(Permanently deleted in vault)'
+      : vState === 'trashed'
+        ? `[In Recently Deleted]\n\n${conflict.vault_content ?? ''}`
+        : (conflict.vault_content ?? '(Deleted in vault)');
+  el('conflict-view-pre').textContent =
+    wState === 'purged'
+      ? '(Permanently deleted in view)'
+      : wState === 'trashed'
+        ? `[Moved to Recently Deleted]\n\n${conflict.view_content ?? ''}`
+        : (conflict.view_content ?? '(Deleted in view)');
+  el('btn-keep-vault').textContent =
+    vState === 'trashed' ? 'Keep in Trash' : vState === 'purged' ? 'Confirm Permanent Delete' : 'Keep Vault';
+  el('btn-keep-view').textContent =
+    wState === 'trashed' ? 'Move to Trash' : wState === 'purged' ? 'Confirm Permanent Delete' : 'Keep View';
+  el('conflict-diff-pre').innerHTML = renderColorizedDiff(conflict.diff);
   el('conflict-merged-editor').value = conflict.view_content ?? conflict.vault_content ?? '';
   switchConflictTab('compare');
   openSheet('sheet-conflict');
@@ -1076,6 +1333,8 @@ function switchConflictTab(tabName) {
   el('conflict-panel-compare').hidden = tabName !== 'compare';
   el('conflict-panel-diff').hidden = tabName !== 'diff';
   el('conflict-panel-merge').hidden = tabName !== 'merge';
+  // Show prominent "Save Merged" only when actively editing a custom merge (safer default!)
+  el('btn-resolve-merged').hidden = tabName !== 'merge';
 }
 
 async function resolveActiveConflict(strategy) {
@@ -1149,6 +1408,11 @@ function bindEvents() {
 
   // Mobile back button
   el('btn-mobile-back').addEventListener('click', () => {
+    if (state.view === 'trash') {
+      state.view = 'vault';
+      refreshView();
+      return;
+    }
     el('app-root').dataset.mobileDetail = 'false';
     if (state.mode === 'edit') exitEditMode();
   });
@@ -1216,6 +1480,10 @@ function bindEvents() {
   });
 
   // Graph controls
+  el('graph-center-select')?.addEventListener('change', (e) => {
+    state.graphCenter = e.target.value;
+    renderGraphView();
+  });
   el('graph-depth-segmented').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-depth]');
     if (!btn) return;
@@ -1307,9 +1575,10 @@ function bindEvents() {
     await openNote(res.data.note.path, true);
   });
 
-  // Delete Note Confirm
+  // Move to Trash Confirm (Reversible 30-day soft delete + Undo banner)
   el('btn-confirm-delete').addEventListener('click', async () => {
     if (!state.detail) return;
+    const deletedTitle = state.detail.note.title;
     const relPath = state.detail.note.path;
     const encoded = relPath.split('/').map(encodeURIComponent).join('/');
     const res = await apiFetch(`/api/notes/${encoded}?base_hash=${encodeURIComponent(state.detail.hash)}`, {
@@ -1322,13 +1591,55 @@ function bindEvents() {
       return;
     }
     if (!res.ok) {
-      showStatus(res.data.error || 'Unable to delete note', 'error');
+      showStatus(res.data.error || 'Unable to move note to Recently Deleted', 'error');
       return;
     }
+    const trashId = res.data.item?.id;
     state.selectedPath = null;
     state.detail = null;
     el('app-root').dataset.mobileDetail = 'false';
-    showStatus('Note deleted.', 'ok');
+    await refreshView();
+    showStatus(
+      `Moved "${deletedTitle}" to Recently Deleted.`,
+      'ok',
+      trashId ? { label: 'Undo', onClick: () => restoreTrashedNote(trashId) } : null
+    );
+  });
+
+  // Trash actions
+  el('btn-empty-trash').addEventListener('click', () => openPurgeSheet({ mode: 'empty' }));
+  el('btn-trash-preview-restore').addEventListener('click', () => {
+    if (state.activeTrashPreview?.item?.id) {
+      restoreTrashedNote(state.activeTrashPreview.item.id);
+    }
+  });
+  el('btn-trash-preview-purge').addEventListener('click', () => {
+    if (state.activeTrashPreview?.item) {
+      openPurgeSheet({ mode: 'single', item: state.activeTrashPreview.item });
+    }
+  });
+  el('btn-confirm-purge').addEventListener('click', async () => {
+    const pending = state.pendingPurge;
+    if (!pending || IS_STATIC) return;
+    let res;
+    if (pending.mode === 'empty') {
+      res = await apiFetch('/api/trash/empty', { method: 'POST', body: '{}' });
+    } else {
+      res = await apiFetch(`/api/trash/${encodeURIComponent(pending.item.id)}`, { method: 'DELETE' });
+    }
+    closeSheets();
+    state.pendingPurge = null;
+    state.activeTrashPreview = null;
+    if (!res.ok) {
+      showStatus(res.data.error || 'Unable to permanently delete', 'error');
+      return;
+    }
+    showStatus(
+      pending.mode === 'empty'
+        ? `Emptied Recently Deleted (${res.data.purged_count} permanently removed).`
+        : `Permanently deleted "${pending.item.title}".`,
+      'ok'
+    );
     await refreshView();
   });
 

@@ -14,10 +14,19 @@ from . import __version__
 from .config import VaultConfig
 from .graph import build_neighbor_graph
 from .indexer import build_index
-from .manager import archive_note, create_note, vault_summary
+from .manager import (
+    archive_note,
+    create_note,
+    empty_trash,
+    purge_trash_item,
+    restore_from_trash,
+    trash_note,
+    vault_summary,
+)
 from .merge import load_conflicts, resolve_conflict, write_manifest
-from .models import IssueSeverity
+from .models import IssueSeverity, MergeAction
 from .search import search_vault
+from .trash import list_trash_items
 from .validator import validate_vault
 
 
@@ -133,7 +142,8 @@ def _cmd_stats(args: argparse.Namespace, config: VaultConfig) -> int:
     print(
         f"Notes: {summary['note_count']} | Edges: {summary['edge_count']} | "
         f"Broken links: {summary['broken_link_count']} | Orphans: {summary['orphan_count']} | "
-        f"Conflicts: {summary['conflict_count']} | Words: {summary['total_words']}"
+        f"Conflicts: {summary['conflict_count']} | Trash: {summary['trash_count']} | "
+        f"Words: {summary['total_words']}"
     )
     for folder in summary["folders"]:
         print(f"  {folder['label']:<10} ({folder['key'] or 'root'}): {folder['count']}")
@@ -193,6 +203,74 @@ def _cmd_resolve(args: argparse.Namespace, config: VaultConfig) -> int:
     else:
         print(f"resolved {res['path']} using {res['strategy']} (hash={res['resolved_hash']})")
     return 0
+
+
+def _cmd_trash(args: argparse.Namespace, config: VaultConfig) -> int:
+    action = getattr(args, "trash_action", None) or "list"
+
+    if action == "list":
+        data = list_trash_items(config, auto_purge=not getattr(args, "no_auto_purge", False))
+        if args.json:
+            _print_json(data)
+            return 0
+        if not data["items"]:
+            print("Recently Deleted is empty.")
+            return 0
+        for item in data["items"]:
+            days = item["days_remaining"]
+            day_label = f"{days}d left"
+            print(f"{item['id']}  {item['title']} ({item['original_path']})  [{day_label}]")
+        return 0
+
+    if action in ("delete", "move"):
+        res, entry = trash_note(config, args.path, base_hash=getattr(args, "base_hash", None))
+        if res.action == MergeAction.CONFLICT and res.conflict is not None:
+            if args.json:
+                _print_json({"status": "conflict", "conflict": res.conflict.to_dict()})
+            else:
+                print(f"CONFLICT {res.path}: {res.conflict.reason}", file=sys.stderr)
+            return 1
+        payload = {"status": res.action.value, "item": entry.to_dict() if entry else None}
+        if args.json:
+            _print_json(payload)
+        else:
+            tid = entry.id if entry else ""
+            print(f"moved to trash: {args.path} (id={tid}, retained {config.trash_retention_days} days)")
+        return 0
+
+    if action == "restore":
+        rec = restore_from_trash(config, args.target, target_folder=getattr(args, "to", None))
+        if args.json:
+            _print_json({"restored": True, "note": rec.to_dict()})
+        else:
+            print(f"restored: {rec.path} ({rec.title})")
+        return 0
+
+    if action == "purge":
+        if getattr(args, "expired", False):
+            purged = empty_trash(config, expired_only=True)
+            if args.json:
+                _print_json({"purged_count": len(purged), "items": [e.to_dict() for e in purged]})
+            else:
+                print(f"purged {len(purged)} expired note(s)")
+            return 0
+        if getattr(args, "all", False):
+            purged = empty_trash(config, expired_only=False)
+            if args.json:
+                _print_json({"purged_count": len(purged), "items": [e.to_dict() for e in purged]})
+            else:
+                print(f"emptied trash: {len(purged)} note(s) permanently deleted")
+            return 0
+        if not getattr(args, "target", None):
+            raise ValueError("Provide a trash id/path, or use --expired / --all")
+        removed = purge_trash_item(config, args.target)
+        if args.json:
+            _print_json({"purged": True, "item": removed.to_dict()})
+        else:
+            print(f"permanently deleted: {removed.original_path} (id={removed.id})")
+        return 0
+
+    raise ValueError(f"Unknown trash action: {action!r}")
 
 
 def _cmd_serve(args: argparse.Namespace, config: VaultConfig) -> int:
@@ -317,6 +395,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--strategy", choices=("vault", "view", "merged"), required=True)
     p_res.add_argument("--file", help="Path to manually merged file when --strategy merged")
 
+    p_trash = sub.add_parser("trash", help="Manage Recently Deleted notes (.trash/, 30-day retention)")
+    trash_sub = p_trash.add_subparsers(dest="trash_action")
+
+    p_t_list = trash_sub.add_parser("list", help="List trashed notes with remaining retention days")
+    p_t_list.add_argument("--no-auto-purge", action="store_true", help="Skip auto-purging expired items")
+
+    p_t_del = trash_sub.add_parser("delete", aliases=["move"], help="Soft-delete a note into .trash/")
+    p_t_del.add_argument("path", help="Vault-relative note path")
+    p_t_del.add_argument("--base-hash", help="Optional expected base hash for three-way conflict check")
+
+    p_t_res = trash_sub.add_parser("restore", help="Restore a note from .trash/")
+    p_t_res.add_argument("target", help="Trash id, id prefix, or original note path")
+    p_t_res.add_argument("--to", help="Optional destination folder override")
+
+    p_t_purge = trash_sub.add_parser("purge", help="Permanently delete trashed note(s)")
+    p_t_purge.add_argument("target", nargs="?", help="Trash id, id prefix, or original path")
+    p_t_purge.add_argument("--expired", action="store_true", help="Purge only items past 30-day retention")
+    p_t_purge.add_argument("--all", action="store_true", help="Empty entire Recently Deleted folder")
+
     p_serve = sub.add_parser("serve", help="Launch the local Apple-HIG Web View server")
     p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     p_serve.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
@@ -348,6 +445,7 @@ def main(argv: list[str] | None = None) -> int:
         "archive": _cmd_archive,
         "conflicts": _cmd_conflicts,
         "resolve": _cmd_resolve,
+        "trash": _cmd_trash,
         "serve": _cmd_serve,
         "build-web": _cmd_build_web,
         "bench": _cmd_bench,

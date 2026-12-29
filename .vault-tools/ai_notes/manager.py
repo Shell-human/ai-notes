@@ -1,8 +1,9 @@
-"""High-level vault operations: create, archive, update, delete, stats."""
+"""High-level vault operations: create, archive, update, soft-delete/restore/purge, stats."""
 
 from __future__ import annotations
 
 import datetime
+import pathlib
 import re
 from typing import Any
 
@@ -15,13 +16,23 @@ from .merge import (
     load_manifest,
     update_manifest_entry,
 )
-from .models import MergeAction, MergeResult, NoteRecord
+from .models import MergeAction, MergeResult, NoteLifecycle, NoteRecord, TrashEntry
 from .parser import format_frontmatter, parse_frontmatter, parse_note_file
 from .storage import (
     hash_file,
     normalize_newlines,
     resolve_note_path,
     write_text_atomic,
+)
+from .trash import (
+    clear_purged_tombstone,
+    find_trash_by_original_path,
+    list_trash_items,
+    load_trash_store,
+    purge_expired_trash,
+    read_trash_content,
+    remove_from_trash,
+    resolve_trash_identifier,
 )
 
 
@@ -66,7 +77,6 @@ def create_note(
     rel_path = f"{folder_clean}/{stem}.md" if folder_clean else f"{stem}.md"
     target = resolve_note_path(config, rel_path, allow_missing=True)
 
-    # Disambiguate filename if needed while keeping title unique
     if target.exists():
         suffix = 2
         while True:
@@ -86,11 +96,9 @@ def create_note(
         updated=today,
     )
     body_text = body.strip()
-    if not body_text:
-        content = f"{fm}\n# {clean_title}\n\n"
-    else:
-        content = f"{fm}\n{body_text}\n"
+    content = f"{fm}\n# {clean_title}\n\n" if not body_text else f"{fm}\n{body_text}\n"
 
+    clear_purged_tombstone(config, rel_path)
     write_text_atomic(target, content)
     rec, _ = parse_note_file(config, target)
     update_manifest_entry(config, rec.path, title=rec.title, content=content)
@@ -126,22 +134,164 @@ def save_note(
         rel_path,
         view_content=normalized,
         base_hash=base_hash,
+        view_state=NoteLifecycle.ACTIVE,
     )
+
+
+def trash_note(
+    config: VaultConfig,
+    rel_path: str,
+    *,
+    base_hash: str | None = None,
+) -> tuple[MergeResult, TrashEntry | None]:
+    """Soft-delete a note into .trash/ (30-day retention) with three-way conflict safety."""
+    target = resolve_note_path(config, rel_path, allow_missing=False)
+    rel_posix = target.relative_to(config.root).as_posix()
+    _, current_hash, _ = hash_file(target)
+    effective_base = base_hash if base_hash is not None else current_hash
+
+    res = apply_view_write(
+        config,
+        rel_posix,
+        view_content=None,
+        base_hash=effective_base,
+        base_state=NoteLifecycle.ACTIVE,
+        view_state=NoteLifecycle.TRASHED,
+    )
+    if res.action == MergeAction.CONFLICT:
+        return res, None
+    entry = find_trash_by_original_path(config, rel_posix)
+    return res, entry
 
 
 def delete_note(
     config: VaultConfig,
     rel_path: str,
     *,
-    base_hash: str | None,
+    base_hash: str | None = None,
+    permanent: bool = False,
 ) -> MergeResult:
-    """Delete a note using three-way merge conflict protection."""
-    return apply_view_write(
-        config,
-        rel_path,
-        view_content=None,
-        base_hash=base_hash,
-    )
+    """Delete a note (defaults to reversible 30-day soft delete into .trash/)."""
+    if permanent:
+        return apply_view_write(
+            config,
+            rel_path,
+            view_content=None,
+            base_hash=base_hash,
+            view_state=NoteLifecycle.PURGED,
+        )
+    res, _ = trash_note(config, rel_path, base_hash=base_hash)
+    return res
+
+
+def restore_from_trash(
+    config: VaultConfig,
+    identifier: str,
+    *,
+    target_folder: str | None = None,
+) -> NoteRecord:
+    """Restore a soft-deleted note from .trash/ back to active vault storage."""
+    purge_expired_trash(config)
+    entry = resolve_trash_identifier(config, identifier)
+    content = read_trash_content(config, entry.id)
+
+    orig = pathlib.PurePosixPath(entry.original_path)
+    if target_folder:
+        folder_clean = target_folder.strip().strip("/")
+        dest_rel = f"{folder_clean}/{orig.name}" if folder_clean else orig.name
+    else:
+        dest_rel = entry.original_path
+
+    dest = resolve_note_path(config, dest_rel, allow_missing=True)
+    # Never silently overwrite an active note occupying the same path
+    if dest.exists():
+        stem = orig.stem
+        parent = pathlib.PurePosixPath(dest_rel).parent.as_posix()
+        suffix = 2
+        while True:
+            cand_name = f"{stem}-restored-{suffix}.md" if suffix > 2 else f"{stem}-restored.md"
+            cand_rel = f"{parent}/{cand_name}" if parent not in ("", ".") else cand_name
+            cand = resolve_note_path(config, cand_rel, allow_missing=True)
+            if not cand.exists():
+                dest = cand
+                dest_rel = cand_rel
+                break
+            suffix += 1
+
+    # Ensure restored title does not collide with an existing active note
+    idx = build_index(config, write=False)
+    existing_titles = {n.title.casefold() for n in idx.notes}
+    fm, body = parse_frontmatter(content)
+    restored_title = fm.title or orig.stem
+    if restored_title.casefold() in existing_titles:
+        n = 2
+        while f"{restored_title} ({n})".casefold() in existing_titles:
+            n += 1
+        restored_title = f"{restored_title} ({n})"
+        if fm.present:
+            new_fm = format_frontmatter(
+                title=restored_title,
+                tags=fm.tags,
+                aliases=fm.aliases,
+                created=fm.created or today_iso(),
+                updated=today_iso(),
+                extra=fm.extra,
+            )
+            content = f"{new_fm}{body}"
+
+    write_text_atomic(dest, content)
+    remove_from_trash(config, entry.id, record_tombstone=False)
+    clear_purged_tombstone(config, dest_rel)
+    clear_conflict(config, entry.original_path)
+
+    rec, _ = parse_note_file(config, dest)
+    update_manifest_entry(config, rec.path, title=rec.title, content=content)
+    build_index(config, write=True)
+    return rec
+
+
+def purge_trash_item(
+    config: VaultConfig,
+    identifier: str,
+    *,
+    now: datetime.datetime | None = None,
+) -> TrashEntry:
+    """Permanently delete a single note from .trash/ and record a purge tombstone."""
+    entry = resolve_trash_identifier(config, identifier)
+    removed = remove_from_trash(config, entry.id, record_tombstone=True, reason="manual", now=now)
+    update_manifest_entry(config, removed.original_path, content=None)
+    return removed
+
+
+def empty_trash(
+    config: VaultConfig,
+    *,
+    expired_only: bool = False,
+    now: datetime.datetime | None = None,
+) -> list[TrashEntry]:
+    """Permanently delete expired items or all items in .trash/."""
+    if expired_only:
+        purged = purge_expired_trash(config, now=now)
+        if purged:
+            # Refresh manifest purge tombstones
+            manifest = load_manifest(config)
+            if manifest:
+                first_path = next(iter(manifest))
+                update_manifest_entry(
+                    config,
+                    first_path,
+                    title=manifest[first_path]["title"],
+                    content=None if not (config.root / first_path).is_file() else (config.root / first_path).read_text(encoding="utf-8"),
+                )
+        return purged
+
+    items, _ = load_trash_store(config)
+    removed: list[TrashEntry] = []
+    for tid in sorted(items.keys()):
+        entry = remove_from_trash(config, tid, record_tombstone=True, reason="empty_trash", now=now)
+        update_manifest_entry(config, entry.original_path, content=None)
+        removed.append(entry)
+    return removed
 
 
 def archive_note(
@@ -195,7 +345,8 @@ def archive_note(
 
 
 def vault_summary(config: VaultConfig, index: IndexBuildResult | None = None) -> dict[str, Any]:
-    """Compute vault health, folder breakdown, tags, manifest drift, and conflicts."""
+    """Compute vault health, folder breakdown, tags, trash count, manifest drift, and conflicts."""
+    trash_info = list_trash_items(config, auto_purge=True)
     idx = index or build_index(config, write=True)
     manifest = load_manifest(config)
     conflicts = load_conflicts(config)
@@ -240,6 +391,8 @@ def vault_summary(config: VaultConfig, index: IndexBuildResult | None = None) ->
         "orphan_count": len(idx.orphans),
         "conflict_count": len(conflicts),
         "inbox_count": idx.folders.get(config.inbox_folder, 0),
+        "trash_count": trash_info["count"],
+        "trash_retention_days": trash_info["retention_days"],
         "total_words": sum(n.words for n in idx.notes),
         "folders": folder_items,
         "tags": tag_items,
