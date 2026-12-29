@@ -111,6 +111,13 @@ export function renderNeighborGraph(container, graphData, onSelectNode) {
     hitCircles.push(hit);
 
     const radius = node.is_center ? 13 : Math.min(11, 7 + Math.min(node.degree, 4));
+    const focusRing = document.createElementNS(svgNS, 'circle');
+    focusRing.setAttribute('cx', pos.x.toFixed(1));
+    focusRing.setAttribute('cy', pos.y.toFixed(1));
+    focusRing.setAttribute('r', String(radius + 5));
+    focusRing.setAttribute('class', 'graph-node-focus-ring');
+    g.appendChild(focusRing);
+
     const circle = document.createElementNS(svgNS, 'circle');
     circle.setAttribute('cx', pos.x.toFixed(1));
     circle.setAttribute('cy', pos.y.toFixed(1));
@@ -126,7 +133,13 @@ export function renderNeighborGraph(container, graphData, onSelectNode) {
     label.textContent = shortTitle;
     g.appendChild(label);
 
-    const activate = () => onSelectNode(node);
+    const activate = () => {
+      nodeGroup.querySelectorAll('.graph-node--selected').forEach((el) => {
+        el.classList.remove('graph-node--selected');
+      });
+      g.classList.add('graph-node--selected');
+      onSelectNode(node);
+    };
     g.addEventListener('click', activate);
     g.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {

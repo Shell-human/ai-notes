@@ -278,15 +278,20 @@ function renderSyncStatus() {
   if (!footer) return;
   if (IS_STATIC) {
     footer.textContent = 'Read-only snapshot';
+    footer.title = 'Read-only snapshot';
     return;
   }
-  const timePart = lastAt ? `Synced ${lastAt}` : 'Not synced';
-  const pendingPart = `${pending} pending`;
-  const conflictHtml =
-    conflicts > 0
-      ? ` · <span class="sidebar-footer-conflict">${conflicts} ${conflicts === 1 ? 'conflict' : 'conflicts'}</span>`
-      : '';
-  footer.innerHTML = `${escapeHtml(timePart)} · ${escapeHtml(pendingPart)}${conflictHtml}`;
+  const conflictWord = conflicts === 1 ? 'conflict' : 'conflicts';
+  const fullSummary = `${lastAt ? `Synced ${lastAt}` : 'Not synced'} · ${pending} pending${conflicts > 0 ? ` · ${conflicts} ${conflictWord}` : ''}`;
+  footer.title = fullSummary;
+  if (conflicts > 0) {
+    const timePart = lastAt || 'Sync';
+    const pendingPart = pending > 0 ? ` · ${pending} pending` : '';
+    footer.innerHTML = `${escapeHtml(timePart)}${escapeHtml(pendingPart)} · <span class="sidebar-footer-conflict">${conflicts} ${conflictWord}</span>`;
+  } else {
+    const timePart = lastAt ? `Synced ${lastAt}` : 'Not synced';
+    footer.textContent = `${timePart} · ${pending} pending`;
+  }
 }
 
 async function runSyncNow() {
@@ -935,9 +940,8 @@ function renderNoteList() {
                 ${n.excerpt ? `<span class="note-row-excerpt">${escapeHtml(n.excerpt)}</span>` : ''}
                 <div class="note-row-meta">
                   ${conflictTag}
-                  <span>${escapeHtml(folderLabel(n.folder))}</span>
-                  ${dateLabel ? `<span>· ${escapeHtml(dateLabel)}</span>` : ''}
-                  ${tagsPreview ? `<span>· ${tagsPreview}</span>` : ''}
+                  <span class="note-row-folder-date">${escapeHtml(folderLabel(n.folder))}${dateLabel ? ` · ${escapeHtml(dateLabel)}` : ''}</span>
+                  ${tagsPreview ? `<span class="note-row-tags">${tagsPreview}</span>` : ''}
                 </div>
               </div>
             </button>
@@ -1109,7 +1113,7 @@ function renderInspector() {
             `<button type="button" class="list-row" data-jump-path="${escapeHtml(b.path)}"><span>${escapeHtml(b.title)}</span><span class="chevron" aria-hidden="true">›</span></button>`
         )
         .join('')}</div>`
-    : '<p class="t-footnote t-secondary" style="padding: 0 12px 16px;">No incoming links yet.</p>';
+    : '<p class="t-footnote t-secondary inspector-empty-note">No incoming links yet.</p>';
 
   const outgoingHtml = d.outgoing_links.length
     ? `<div class="list">${d.outgoing_links
@@ -1121,15 +1125,15 @@ function renderInspector() {
             </button>`
         )
         .join('')}</div>`
-    : '<p class="t-footnote t-secondary" style="padding: 0 12px 16px;">No outgoing links.</p>';
+    : '<p class="t-footnote t-secondary inspector-empty-note">No outgoing links.</p>';
 
   col.innerHTML = `
     <p class="list-section-header">Metadata</p>
     <div class="list">
-      <div class="list-row"><span class="t-footnote t-secondary">File</span><span class="t-footnote">${escapeHtml(n.path)}</span></div>
-      <div class="list-row"><span class="t-footnote t-secondary">Updated</span><span class="t-footnote">${escapeHtml(n.updated || '—')}</span></div>
-      <div class="list-row"><span class="t-footnote t-secondary">Words</span><span class="t-footnote">${n.words}</span></div>
-      <div class="list-row"><span class="t-footnote t-secondary">Base Hash</span><span class="t-footnote" style="font-family:var(--font-mono)">${escapeHtml(d.hash.slice(0, 10))}</span></div>
+      <div class="list-row"><span class="t-footnote t-secondary">File</span><span class="t-footnote inspector-meta-value inspector-meta-file" title="${escapeHtml(n.path)}">${escapeHtml(n.path)}</span></div>
+      <div class="list-row"><span class="t-footnote t-secondary">Updated</span><span class="t-footnote inspector-meta-value">${escapeHtml(n.updated || '—')}</span></div>
+      <div class="list-row"><span class="t-footnote t-secondary">Words</span><span class="t-footnote inspector-meta-value">${n.words}</span></div>
+      <div class="list-row"><span class="t-footnote t-secondary">Base Hash</span><span class="t-footnote inspector-meta-value inspector-meta-file">${escapeHtml(d.hash.slice(0, 10))}</span></div>
     </div>
 
     <p class="list-section-header">Backlinks (${d.backlinks.length})</p>
@@ -1138,7 +1142,7 @@ function renderInspector() {
     <p class="list-section-header">Outgoing Links (${d.outgoing_links.length})</p>
     ${outgoingHtml}
 
-    <div style="padding: 8px 4px;">
+    <div class="inspector-footer-action">
       <button type="button" class="btn btn--tinted btn--block btn--compact" id="btn-open-note-graph">Explore Local Graph</button>
     </div>
   `;
@@ -1936,8 +1940,8 @@ async function renderTrashView() {
                 </div>
                 ${item.excerpt ? `<span class="note-row-excerpt">${escapeHtml(item.excerpt)}</span>` : ''}
                 <div class="note-row-meta">
-                  <span>${escapeHtml(folderLabel(item.folder))}</span>
-                  <span>· ${escapeHtml(item.original_path)}</span>
+                  <span class="note-row-folder-date">${escapeHtml(folderLabel(item.folder))}</span>
+                  <span>${escapeHtml(item.original_path)}</span>
                 </div>
               </button>
               <div class="trash-row-actions">
