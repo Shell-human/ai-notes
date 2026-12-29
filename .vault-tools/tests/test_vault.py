@@ -45,21 +45,26 @@ class TestCLISmoke(unittest.TestCase):
             broken.unlink()
 
             # Duplicate title fails validation
-            dup = tmp / "10-notes" / "example-copy.md"
-            dup.write_text("---\ntitle: Index\ntags: []\n---\ndup\n", encoding="utf-8")
+            dup1 = tmp / "10-notes" / "dup-one.md"
+            dup2 = tmp / "10-notes" / "dup-two.md"
+            dup1.write_text("---\ntitle: Shared Title\ntags: []\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\nfirst\n", encoding="utf-8")
+            dup2.write_text("---\ntitle: Shared Title\ntags: []\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\nsecond\n", encoding="utf-8")
             r = self._run([sys.executable, ".vault-tools/vault.py", "validate"], tmp)
             self.assertEqual(r.returncode, 1, r.stdout)
             self.assertIn("duplicate", r.stdout)
-            dup.unlink()
+            dup1.unlink()
+            dup2.unlink()
 
-            # Manifest command creates .vault-manifest.json
+            # Manifest command creates .vault-manifest.json and excludes system docs
             r = self._run([sys.executable, ".vault-tools/vault.py", "manifest"], tmp)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertTrue((tmp / ".vault-manifest.json").is_file())
+            manifest_text = (tmp / ".vault-manifest.json").read_text(encoding="utf-8")
+            self.assertNotIn("INDEX.md", manifest_text)
+            self.assertNotIn("ARCHITECTURE.md", manifest_text)
 
-            # Create + archive + stats + search + graph + build-web CLI commands
+            # Create + archive + stats + search + graph + sync + build-web CLI commands
             r = self._run(
-                [sys.executable, ".vault-tools/vault.py", "new", "Design System", "--tags", "hig,design", "--body", "Links [[Architecture]]."],
+                [sys.executable, ".vault-tools/vault.py", "new", "Design System", "--tags", "hig,design", "--body", "Core principles."],
                 tmp,
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -70,6 +75,11 @@ class TestCLISmoke(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue((tmp / "10-notes" / "Design-System.md").is_file())
+
+            # Sync CLI command returns JSON summary
+            r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "sync"], tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('"conflicts": 0', r.stdout)
 
             r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "search", "Design System"], tmp)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

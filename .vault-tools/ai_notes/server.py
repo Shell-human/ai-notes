@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import pathlib
+import socket
 import threading
 import urllib.parse
 import webbrowser
@@ -23,6 +24,9 @@ from .graph import build_neighbor_graph
 from .indexer import build_index
 from .manager import (
     archive_note,
+    batch_move_notes,
+    batch_restore_trash,
+    batch_trash_notes,
     create_note,
     delete_note,
     empty_trash,
@@ -33,7 +37,7 @@ from .manager import (
     trash_note,
     vault_summary,
 )
-from .merge import load_conflicts, resolve_conflict, write_manifest
+from .merge import load_conflicts, resolve_conflict, sync_now, write_manifest
 from .models import MergeAction
 from .parser import parse_frontmatter, parse_note_file
 from .search import search_vault
@@ -462,6 +466,38 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     self._send_json(detail, status=HTTPStatus.CREATED)
                     return
 
+                if path == "/api/notes/batch/move":
+                    paths = body.get("paths")
+                    folder = str(body.get("folder", ""))
+                    if not isinstance(paths, list):
+                        raise ValueError("'paths' list is required")
+                    res = batch_move_notes(cfg, [str(p) for p in paths], target_folder=folder)
+                    self._send_json(res)
+                    return
+
+                if path == "/api/notes/batch/trash":
+                    paths = body.get("paths")
+                    base_hashes = body.get("base_hashes") if isinstance(body.get("base_hashes"), dict) else None
+                    if not isinstance(paths, list):
+                        raise ValueError("'paths' list is required")
+                    res = batch_trash_notes(cfg, [str(p) for p in paths], base_hashes=base_hashes)
+                    status_code = HTTPStatus.CONFLICT if (res["conflicts"] and not res["trashed"]) else HTTPStatus.OK
+                    self._send_json(res, status=status_code)
+                    return
+
+                if path == "/api/trash/batch/restore":
+                    ids = body.get("ids")
+                    if not isinstance(ids, list):
+                        raise ValueError("'ids' list is required")
+                    res = batch_restore_trash(cfg, [str(i) for i in ids])
+                    self._send_json(res)
+                    return
+
+                if path == "/api/sync/now":
+                    result = sync_now(cfg)
+                    self._send_json({**result, "vault": vault_summary(cfg)})
+                    return
+
                 if path == "/api/sync/manifest":
                     data = write_manifest(cfg, save_snapshots=True)
                     self._send_json({"ok": True, "count": len(data)})
@@ -657,6 +693,19 @@ def create_server(config: VaultConfig, *, host: str = "127.0.0.1", port: int = 8
     return VaultHTTPServer((host, port), config)
 
 
+def _detect_lan_ip() -> str | None:
+    """Best-effort local LAN IP detection when server binds to 0.0.0.0."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        return None
+    return None
+
+
 def serve_vault(
     config: VaultConfig,
     *,
@@ -667,11 +716,17 @@ def serve_vault(
     """Run the local Apple-HIG Web View server until interrupted."""
     httpd = create_server(config, host=host, port=port)
     actual_port = httpd.server_address[1]
-    url = f"http://{host}:{actual_port}"
-    print(f"AI Notes Web View listening at {url} (vault: {config.root})")
+    primary_host = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
+    local_url = f"http://{primary_host}:{actual_port}/"
+    print(f"AI Notes Web View: {local_url}")
+    if host in ("0.0.0.0", "", "::"):
+        lan_ip = _detect_lan_ip()
+        if lan_ip:
+            print(f"Network address:   http://{lan_ip}:{actual_port}/")
+    print(f"Vault directory:   {config.root}")
     print("Press Ctrl+C to stop.")
     if open_browser:
-        webbrowser.open(url)
+        webbrowser.open(local_url)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

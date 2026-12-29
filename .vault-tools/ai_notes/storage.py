@@ -102,6 +102,15 @@ def read_json_safe(path: pathlib.Path, default: Any = None) -> Any:
         return default
 
 
+def is_system_file(config: VaultConfig, rel_path: str) -> bool:
+    """True when `rel_path` points to a root system document (e.g. INDEX.md, ARCHITECTURE.md)."""
+    cleaned = rel_path.replace("\\", "/").strip("/")
+    if not cleaned:
+        return False
+    lower_set = {f.casefold() for f in config.system_files}
+    return cleaned.casefold() in lower_set
+
+
 def resolve_note_path(config: VaultConfig, rel_path: str, *, allow_missing: bool = False) -> pathlib.Path:
     """Validate and resolve a vault-relative Markdown note path securely."""
     if not rel_path or rel_path.startswith("/") or rel_path.startswith("\\"):
@@ -119,6 +128,9 @@ def resolve_note_path(config: VaultConfig, rel_path: str, *, allow_missing: bool
 
     if not cleaned.lower().endswith(".md"):
         raise PathSafetyError(f"Only Markdown (.md) notes are allowed: {rel_path!r}")
+
+    if is_system_file(config, cleaned):
+        raise PathSafetyError(f"System file is read-only and excluded from user notes: {rel_path!r}")
 
     if parts[-1] in config.skip_files or parts[-1].startswith("README"):
         raise PathSafetyError(f"Cannot modify documentation file as note: {rel_path!r}")
@@ -148,7 +160,11 @@ def iter_note_paths(config: VaultConfig) -> list[pathlib.Path]:
                 continue
             if name in config.skip_files or name.startswith("README"):
                 continue
-            found.append(current / name)
+            full = current / name
+            rel_posix = full.relative_to(root).as_posix()
+            if is_system_file(config, rel_posix):
+                continue
+            found.append(full)
     found.sort(key=lambda p: p.relative_to(root).as_posix())
     return found
 

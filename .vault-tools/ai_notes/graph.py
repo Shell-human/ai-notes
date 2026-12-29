@@ -72,11 +72,10 @@ def build_neighbor_graph(
                     selected_set.add(nb)
                     queue.append((nb, dist + 1))
     else:
-        # Rank eligible notes by degree descending, then INDEX.md first, then title
+        # Rank eligible notes by degree descending, then title
         ranked = sorted(
             eligible.keys(),
             key=lambda t: (
-                0 if eligible[t].path == "INDEX.md" else 1,
                 -len(adj.get(t, ())),
                 t.casefold(),
             ),

@@ -102,19 +102,26 @@ class TestAppleDesignAudit(unittest.TestCase):
             fill_on_cell = composite(fill2, bg_cell)
             fill_on_grouped = composite(fill2, bg_grouped)
             sel_on_cell = composite(parse_color(v["--surface-selected"]), bg_cell)
+            glass_on_grouped = composite(parse_color(v["--glass-bg"]), bg_grouped)
+            fill_on_glass = composite(fill2, glass_on_grouped)
+            sel_on_glass = composite(parse_color(v["--surface-selected"]), glass_on_grouped)
 
             pairs = [
                 ("label / bg-grouped", composite(parse_color(v["--label"]), bg_grouped), bg_grouped),
                 ("label-2 / bg-cell", composite(parse_color(v["--label-2"]), bg_cell), bg_cell),
                 ("label-2 / bg-grouped", composite(parse_color(v["--label-2"]), bg_grouped), bg_grouped),
+                ("label-2 / glass sidebar footer", composite(parse_color(v["--label-2"]), glass_on_grouped), glass_on_grouped),
                 ("placeholder / field", composite(parse_color(v["--placeholder"]), fill_on_grouped), fill_on_grouped),
                 ("white / accent-fill", white, composite(parse_color(v["--accent-fill"]), white)),
                 ("accent-text / fill-2 on cell", composite(parse_color(v["--accent-text"]), fill_on_cell), fill_on_cell),
+                ("accent-text / sync pill on glass", composite(parse_color(v["--accent-text"]), fill_on_glass), fill_on_glass),
+                ("accent-text / sync pill hover", composite(parse_color(v["--accent-text"]), sel_on_glass), sel_on_glass),
                 ("accent-text / bg-cell", composite(parse_color(v["--accent-text"]), bg_cell), bg_cell),
                 ("white / red-fill", white, composite(parse_color(v["--red-fill"]), white)),
                 ("green-text / fill-2 on cell", composite(parse_color(v["--green-text"]), fill_on_cell), fill_on_cell),
                 ("orange-text / fill-2 on cell", composite(parse_color(v["--orange-text"]), fill_on_cell), fill_on_cell),
                 ("red-text / fill-2 on cell", composite(parse_color(v["--red-text"]), fill_on_cell), fill_on_cell),
+                ("red-text / glass sidebar footer", composite(parse_color(v["--red-text"]), glass_on_grouped), glass_on_grouped),
                 ("accent-text / selected", composite(parse_color(v["--accent-text"]), sel_on_cell), sel_on_cell),
             ]
             for name, fg, bg in pairs:
@@ -150,12 +157,30 @@ class TestAppleDesignAudit(unittest.TestCase):
         for tag in glass_elements:
             self.assertIn(tag, ("aside", "header", "nav"), f"Liquid Glass misplaced on <{tag}> content element")
 
-        # Anti-data-loss guard and command palette presence
+        # Anti-data-loss guard, command palette, multi-select, and literal source editor protections
+        self.assertNotIn("user-scalable=no", html)
         self.assertIn("beforeunload", js)
         self.assertIn("localStorage", js)
         self.assertIn("sheet-unsaved", html)
         self.assertIn("sheet-palette", html)
         self.assertIn("sheet-rename", html)
+        self.assertIn("sheet-batch-move", html)
+        self.assertIn("batch-action-bar", html)
+        self.assertIn("attachLiteralSourceGuard", js)
+        self.assertIn("beforeinput", js)
+
+        # Every source textarea must disable OS autocorrect / autocapitalize / spellcheck
+        textareas = re.findall(r"<textarea\b[^>]*>", html + "\n" + js)
+        self.assertGreaterEqual(len(textareas), 3, "Expected >= 3 source textareas (editor, new note, conflict merge)")
+        for ta in textareas:
+            self.assertIn('autocorrect="off"', ta, f"Missing autocorrect=off on {ta}")
+            self.assertIn('autocapitalize="off"', ta, f"Missing autocapitalize=off on {ta}")
+            self.assertIn('autocomplete="off"', ta, f"Missing autocomplete=off on {ta}")
+            self.assertIn('spellcheck="false"', ta, f"Missing spellcheck=false on {ta}")
+
+        # Graph proportion contract: 860px max column and 760/420 proportional aspect ratio
+        self.assertIn("max-width: 860px", css)
+        self.assertIn("aspect-ratio: 760 / 420", css)
 
 
 if __name__ == "__main__":

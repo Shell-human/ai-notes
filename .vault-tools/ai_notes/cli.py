@@ -25,7 +25,7 @@ from .manager import (
     trash_note,
     vault_summary,
 )
-from .merge import load_conflicts, resolve_conflict, write_manifest
+from .merge import load_conflicts, resolve_conflict, sync_now, write_manifest
 from .models import IssueSeverity, MergeAction
 from .search import search_vault
 from .trash import list_trash_items
@@ -213,6 +213,18 @@ def _cmd_attach(args: argparse.Namespace, config: VaultConfig) -> int:
     else:
         print(f"attached: {meta['path']}  embed={meta['wikilink']}")
     return 0
+
+
+def _cmd_sync(args: argparse.Namespace, config: VaultConfig) -> int:
+    result = sync_now(config)
+    if args.json:
+        _print_json(result)
+    else:
+        print(
+            f"synced at {result['synced_at']}: imported={result['imported']}, "
+            f"written_back={result['written_back']}, conflicts={result['conflicts']}"
+        )
+    return 1 if result["conflicts"] > 0 else 0
 
 
 def _cmd_conflicts(args: argparse.Namespace, config: VaultConfig) -> int:
@@ -435,6 +447,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_att.add_argument("file", help="Path to local PNG/JPEG/GIF/WebP file")
     p_att.add_argument("--name", help="Optional target filename inside attachments/")
 
+    sub.add_parser("sync", help="Reconcile vault files and manifest immediately (Sync Now)")
+
     sub.add_parser("conflicts", help="List unresolved three-way merge conflicts")
 
     p_res = sub.add_parser("resolve", help="Resolve a three-way merge conflict")
@@ -492,6 +506,7 @@ def main(argv: list[str] | None = None) -> int:
         "archive": _cmd_archive,
         "rename": _cmd_rename,
         "attach": _cmd_attach,
+        "sync": _cmd_sync,
         "conflicts": _cmd_conflicts,
         "resolve": _cmd_resolve,
         "trash": _cmd_trash,

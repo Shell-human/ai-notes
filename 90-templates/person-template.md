@@ -17,4 +17,4 @@ Role, collaboration focus, and shared areas of work.
 
 ## Related
 
-- [[Index]]
+Link related notes with [[wikilinks]].

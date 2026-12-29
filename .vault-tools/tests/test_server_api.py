@@ -71,7 +71,7 @@ class TestServerAPI(unittest.TestCase):
         status, _, created = self._req(
             "POST",
             "/api/notes",
-            {"title": "Quick Idea", "folder": "00-inbox", "tags": ["idea"], "body": "Initial thought linking [[Index]]."},
+            {"title": "Quick Idea", "folder": "00-inbox", "tags": ["idea"], "body": "Initial thought."},
         )
         self.assertEqual(status, 201)
         rel_path = created["note"]["path"]
@@ -233,6 +233,82 @@ class TestServerAPI(unittest.TestCase):
         # Reject attachment path traversal
         status, _, _ = self._req("GET", "/attachments/..%2FINDEX.md")
         self.assertEqual(status, 403)
+
+    def test_system_files_forbidden_and_sync_now_and_batch_operations(self) -> None:
+        (self.root / "ARCHITECTURE.md").write_text(
+            "---\ntitle: Architecture\ntags: [arch]\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Architecture\n",
+            encoding="utf-8",
+        )
+        # System files hidden from notes, search, graph, and vault counts
+        status, _, notes_list = self._req("GET", "/api/notes")
+        self.assertEqual(status, 200)
+        self.assertEqual(notes_list["count"], 0)
+
+        status, _, summary = self._req("GET", "/api/vault")
+        self.assertEqual(status, 200)
+        self.assertEqual(summary["note_count"], 0)
+        self.assertNotIn("index", [t["name"] for t in summary["tags"]])
+        self.assertIn("sync", summary)
+
+        # Direct API access/mutation on INDEX.md & ARCHITECTURE.md returns 403 PATH_FORBIDDEN
+        for sys_name in ("INDEX.md", "ARCHITECTURE.md"):
+            status, _, _ = self._req("GET", f"/api/notes/{sys_name}")
+            self.assertEqual(status, 403)
+            status, _, _ = self._req("PUT", f"/api/notes/{sys_name}", {"content": "overwrite"})
+            self.assertEqual(status, 403)
+            status, _, _ = self._req("DELETE", f"/api/notes/{sys_name}")
+            self.assertEqual(status, 403)
+            status, _, _ = self._req("POST", f"/api/notes/{sys_name}/rename", {"new_title": "Hijack"})
+            self.assertEqual(status, 403)
+
+        # Create 3 inbox notes for multi-select batch move & trash tests
+        created = []
+        for title in ("Batch One", "Batch Two", "Batch Three"):
+            st, _, det = self._req("POST", "/api/notes", {"title": title, "folder": "00-inbox", "body": f"Body of {title}."})
+            self.assertEqual(st, 201)
+            created.append(det)
+
+        # Batch move first two notes from 00-inbox -> 10-notes
+        p1, p2, p3 = [c["note"]["path"] for c in created]
+        status, _, moved = self._req("POST", "/api/notes/batch/move", {"paths": [p1, p2], "folder": "10-notes"})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(moved["moved"]), 2)
+        self.assertEqual(moved["errors"], [])
+        new_p1, new_p2 = moved["moved"][0]["to"], moved["moved"][1]["to"]
+        self.assertTrue(new_p1.startswith("10-notes/"))
+        self.assertTrue(new_p2.startswith("10-notes/"))
+
+        # External disk edit on p3 -> POST /api/sync/now imports it and records sync timestamp
+        disk_p3 = self.root / p3
+        disk_p3.write_text(disk_p3.read_text(encoding="utf-8") + "\nExternal edit.\n", encoding="utf-8")
+        status, _, sync_res = self._req("POST", "/api/sync/now", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(sync_res["imported"], 1)
+        self.assertEqual(sync_res["conflicts"], 0)
+        self.assertIsNotNone(sync_res["vault"]["sync"]["last_sync_at"])
+
+        # Batch trash new_p1 cleanly while new_p2 has stale hash (conflict preserved, not lost!)
+        disk_p2 = self.root / new_p2
+        disk_p2.write_text(disk_p2.read_text(encoding="utf-8") + "\nConcurrent edit.\n", encoding="utf-8")
+        status, _, btrash = self._req(
+            "POST",
+            "/api/notes/batch/trash",
+            {
+                "paths": [new_p1, new_p2],
+                "base_hashes": {new_p2: "stale-hash-000"},
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(btrash["trashed"]), 1)
+        self.assertEqual(len(btrash["conflicts"]), 1)
+        self.assertTrue(disk_p2.is_file())  # Conflicted note NOT deleted
+
+        # Batch restore trashed note via /api/trash/batch/restore
+        tid = btrash["trashed"][0]["id"]
+        status, _, brestore = self._req("POST", "/api/trash/batch/restore", {"ids": [tid]})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(brestore["restored"]), 1)
+        self.assertTrue((self.root / new_p1).is_file())
 
     def test_security_path_traversal_and_csrf_origin(self) -> None:
         status, _, _ = self._req("GET", "/api/notes/..%2F..%2Fetc%2Fpasswd")

@@ -15,7 +15,9 @@ from .merge import (
     load_base_snapshot,
     load_conflicts,
     load_manifest,
+    load_sync_status,
     record_conflict,
+    sync_now,
     three_way_compare,
     update_manifest_entry,
 )
@@ -599,12 +601,79 @@ def archive_note(
     return rec
 
 
+def batch_move_notes(
+    config: VaultConfig,
+    paths: list[str],
+    *,
+    target_folder: str,
+) -> dict[str, Any]:
+    """Atomically move multiple selected notes to `target_folder`, preserving links & frontmatter."""
+    if not paths:
+        return {"moved": [], "errors": []}
+    folder_clean = target_folder.strip().strip("/")
+    if not folder_clean:
+        raise ValueError("Target folder cannot be empty.")
+
+    moved: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for rel_path in paths:
+        try:
+            rec = archive_note(config, rel_path, target_folder=folder_clean)
+            moved.append({"from": rel_path, "to": rec.path, "title": rec.title})
+        except Exception as exc:
+            errors.append({"path": rel_path, "error": str(exc)})
+    return {"moved": moved, "errors": errors, "target_folder": folder_clean}
+
+
+def batch_trash_notes(
+    config: VaultConfig,
+    paths: list[str],
+    *,
+    base_hashes: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Soft-delete multiple selected notes into .trash/ with per-note three-way conflict protection."""
+    if not paths:
+        return {"trashed": [], "conflicts": [], "errors": []}
+
+    trashed: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for rel_path in paths:
+        try:
+            bh = base_hashes.get(rel_path) if base_hashes else None
+            res, entry = trash_note(config, rel_path, base_hash=bh)
+            if res.action == MergeAction.CONFLICT and res.conflict is not None:
+                conflicts.append(res.conflict.to_dict())
+            elif entry is not None:
+                trashed.append(entry.to_dict())
+        except Exception as exc:
+            errors.append({"path": rel_path, "error": str(exc)})
+    return {"trashed": trashed, "conflicts": conflicts, "errors": errors}
+
+
+def batch_restore_trash(
+    config: VaultConfig,
+    trash_ids: list[str],
+) -> dict[str, Any]:
+    """Restore multiple soft-deleted notes from .trash/ cleanly (powers multi-select Undo)."""
+    restored: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    for tid in trash_ids:
+        try:
+            rec = restore_from_trash(config, tid)
+            restored.append(rec.to_dict())
+        except Exception as exc:
+            errors.append({"id": tid, "error": str(exc)})
+    return {"restored": restored, "errors": errors}
+
+
 def vault_summary(config: VaultConfig, index: IndexBuildResult | None = None) -> dict[str, Any]:
     """Compute vault health, folder breakdown, tags, trash count, manifest drift, and conflicts."""
     trash_info = list_trash_items(config, auto_purge=True)
     idx = index or build_index(config, write=True)
     manifest = load_manifest(config)
     conflicts = load_conflicts(config)
+    last_sync = load_sync_status(config)
 
     vault_hashes = {n.path: n.hash for n in idx.notes}
     manifest_hashes = {p: e["hash"] for p, e in manifest.items()}
@@ -614,6 +683,7 @@ def vault_summary(config: VaultConfig, index: IndexBuildResult | None = None) ->
     )
     added_since_manifest = sorted(p for p in vault_hashes if p not in manifest_hashes)
     removed_since_manifest = sorted(p for p in manifest_hashes if p not in vault_hashes)
+    pending_count = len(modified_since_manifest) + len(added_since_manifest) + len(removed_since_manifest)
 
     folder_items = []
     known_keys = {k for k, _ in config.folders}
@@ -625,9 +695,6 @@ def vault_summary(config: VaultConfig, index: IndexBuildResult | None = None) ->
                 "count": idx.folders.get(key, 0),
             }
         )
-    root_count = idx.folders.get("", 0)
-    if root_count:
-        folder_items.append({"key": "", "label": "System", "count": root_count})
     for key, count in sorted(idx.folders.items()):
         if key and key not in known_keys:
             folder_items.append({"key": key, "label": key, "count": count})
@@ -651,13 +718,20 @@ def vault_summary(config: VaultConfig, index: IndexBuildResult | None = None) ->
         "total_words": sum(n.words for n in idx.notes),
         "folders": folder_items,
         "tags": tag_items,
+        "sync": {
+            "last_sync_at": last_sync.get("synced_at"),
+            "pending": pending_count,
+            "conflicts": len(conflicts),
+            "imported": last_sync.get("imported", 0),
+            "written_back": last_sync.get("written_back", 0),
+        },
         "manifest": {
             "exists": config.manifest_file.is_file(),
             "tracked_count": len(manifest),
             "modified": modified_since_manifest,
             "added": added_since_manifest,
             "removed": removed_since_manifest,
-            "in_sync": not (modified_since_manifest or added_since_manifest or removed_since_manifest),
+            "in_sync": pending_count == 0,
         },
         "conflicts": [c.to_dict() for c in conflicts.values()],
     }

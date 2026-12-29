@@ -21,13 +21,14 @@ Concise + efficient + built to run for years. Vault files are canonical; any UI 
   - `validator.py`: structured diagnostics for missing frontmatter/fields, invalid ISO dates, exact & case-colliding duplicate titles, duplicate aliases, self-links, broken wikilinks, and folder shard thresholds
   - `merge.py` & `trash.py`: deterministic 4-state three-way merge engine (`base / vault / view` across `active`, `trashed`, `purged`, `absent`), Obsidian-compatible `.trash/` soft-delete storage (30-day retention + `.trash/.trash-index.json` + purge tombstones), manifest base tracking (`.vault-manifest.json`), and explicit conflict persistence (`.vault-state/conflicts.json`)
   - `attachments.py`: validated image attachment storage in `attachments/` (PNG/JPEG/GIF/WebP verified by magic bytes, 10 MiB limit, SVG rejected, auto-suffixed filenames, atomic binary writes)
-  - `manager.py`: high-level note workflows including atomic title rename with vault-wide `[[wikilink]]` propagation (preserving anchors `#heading`, aliases `|alias`, code blocks, comments, and concurrency safety)
+  - `manager.py`: high-level note workflows including atomic title rename with vault-wide `[[wikilink]]` propagation (preserving anchors `#heading`, aliases `|alias`, code blocks, comments, and concurrency safety) and multi-select batch move/trash/restore
   - `search.py` & `graph.py`: CJK-aware field-weighted full-text search and bounded k-hop neighbor subgraph builder with configurable node cap
-  - `server.py`: local `ThreadingHTTPServer` bound to `127.0.0.1` with CSRF Origin verification, strict CSP headers, REST API, and single-file static HTML snapshot export (`build-web`)
+  - `server.py`: local `ThreadingHTTPServer` bound to `127.0.0.1` (printing full clickable `http://<IP>:<port>/` startup URLs) with CSRF Origin verification, strict CSP headers, REST API (`/api/sync/now`, `/api/notes/batch/*`), and single-file static HTML snapshot export (`build-web`)
 - **Web View** (`.vault-tools/web/`): Apple Human Interface Guidelines & Liquid Glass interface built with zero external runtime dependencies:
   - Strict two-layer material discipline: Liquid Glass only on floating functional chrome (toolbar, sidebar, compact tab bar); opaque semantic surfaces on the content layer
   - Verified WCAG ≥ 4.5:1 text contrast across all light and dark semantic token pairs
   - Automatic system appearance (`prefers-color-scheme`), plus `prefers-reduced-motion`, `prefers-reduced-transparency`, and `prefers-contrast: more`
+  - Strict single prominent CTA ceiling (`<= 1` prominent button per view), compact `Sync Now` pill (`30px` visual / `44px` hit target) visible across every mode + quiet 1-line sidebar sync footer, `860px` centered `760×420` proportional neighbor graph, multi-select batch Move & Trash (`Undo` supported), and literal source editors (`autocorrect="off" autocapitalize="off" spellcheck="false"` + `beforeinput` guard so YAML `---` frontmatter never mutates)
   - Built-in Three-Way Merge Conflict Resolution Sheet so concurrent edits on disk and in the UI never overwrite each other
 
 ## Sync semantics (three-way merge + Recently Deleted)
@@ -40,6 +41,13 @@ Each note carries a lifecycle state (`active` | `trashed` | `purged` | `absent`)
 - **Soft-delete (trash) vs Edit** → **conflict**: keep both versions so neither the delete intent nor the concurrent edit is silently discarded
 - **Permanent purge (manual or 30-day expiry) vs Stale Edit** → **conflict** (NOT silent drop and NOT silent resurrection): `.trash/.trash-index.json` records a purge tombstone (`purged[path]`), so an offline edit against a pre-purge `base_hash` becomes an explicit conflict letting the user choose **Restore Edited Version** or **Confirm Permanent Delete**. By contrast, an intentional brand-new note created with `base_hash = null` after a purge creates cleanly and clears the old tombstone.
 - **Permanent purge vs Restore** → **conflict**; **Both purged / deleted** → delete cleanly
+
+### System files isolation (`INDEX.md` & `ARCHITECTURE.md`)
+
+- `INDEX.md` and `ARCHITECTURE.md` at vault root are repository/system documentation, **not user notes**.
+- They remain on disk in the vault, but are strictly excluded from note indexing, counts, search, tags, neighbor graph, Recently Deleted, and `.vault-manifest.json`.
+- Direct API read/write/delete/rename requests targeting system files return HTTP `403 PATH_FORBIDDEN`.
+- Three-way sync (`reconcile_vault_with_view`, `apply_view_write`, `sync_now`) ignores system file entries completely (reported under `ignored_system_files`): they never create, modify, delete, or conflict, and deletion from any view never propagates back to disk.
 
 ### Recently Deleted (`.trash/`)
 

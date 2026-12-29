@@ -59,6 +59,11 @@ const state = {
   pendingPurge: null,
   activeConflict: null,
   statusTimer: null,
+  syncing: false,
+  selectionMode: false,
+  selectedPaths: new Set(),
+  pendingBatchTrash: false,
+  graphNodeSelected: false,
   autocomplete: {
     open: false,
     mode: null,             // 'wikilink' | 'tag'
@@ -186,6 +191,241 @@ function formatDraftTime(isoString) {
   }
 }
 
+/* ---------- Literal Source Editor Guard (Prevents Smart Dashes / Quotes / Auto-Substitution) ---------- */
+
+const SMART_PUNCT_RE = /[—–“”‘’…]/;
+
+function attachLiteralSourceGuard(textarea) {
+  if (!textarea || textarea.dataset.literalGuarded === 'true') return;
+  textarea.dataset.literalGuarded = 'true';
+  textarea.setAttribute('spellcheck', 'false');
+  textarea.setAttribute('autocorrect', 'off');
+  textarea.setAttribute('autocapitalize', 'off');
+  textarea.setAttribute('autocomplete', 'off');
+
+  textarea.addEventListener('beforeinput', (e) => {
+    // Never interfere with CJK / dead-key IME composition or intentional paste
+    if (e.isComposing || e.inputType === 'insertFromPaste' || e.inputType === 'insertCompositionText') {
+      return;
+    }
+    const data = typeof e.data === 'string' ? e.data : '';
+    if (!data) return;
+
+    // Block OS smart punctuation auto-replacement (e.g., --- -> —, -- -> –, "..." -> “...”)
+    if (e.inputType === 'insertReplacementText' && SMART_PUNCT_RE.test(data)) {
+      e.preventDefault();
+      return;
+    }
+
+    // Some WebKit builds deliver smart-dash conversion as insertText replacing preceding '-' characters
+    if (e.inputType === 'insertText' && (data === '—' || data === '–')) {
+      const start = textarea.selectionStart ?? 0;
+      const end = textarea.selectionEnd ?? start;
+      const prevChar = start > 0 ? textarea.value[start - 1] : '';
+      const hasRange = end > start && /^-+$/.test(textarea.value.slice(start, end));
+      if (prevChar === '-' || hasRange) {
+        e.preventDefault();
+        const insertStr = hasRange ? `${textarea.value.slice(start, end)}-` : '-';
+        const before = textarea.value.slice(0, start);
+        const after = textarea.value.slice(end);
+        textarea.value = before + insertStr + after;
+        const nextPos = before.length + insertStr.length;
+        textarea.setSelectionRange(nextPos, nextPos);
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+  });
+}
+
+/* ---------- Sync Now & Quiet Sidebar Footer ---------- */
+
+function renderSyncStatus() {
+  const syncInfo = state.vault?.sync || {};
+  const pending = Number(syncInfo.pending || 0);
+  const conflicts = Number(syncInfo.conflicts ?? state.vault?.conflict_count ?? 0);
+  const lastAt = syncInfo.last_sync_at ? formatDraftTime(syncInfo.last_sync_at) : '';
+
+  document.querySelectorAll('[data-sync-trigger]').forEach((btn) => {
+    btn.hidden = IS_STATIC;
+    btn.disabled = state.syncing;
+    btn.classList.toggle('sync-pill-btn--syncing', state.syncing);
+    btn.setAttribute('aria-busy', String(state.syncing));
+
+    const pendingEl = btn.querySelector('[data-sync-pending]');
+    const conflictEl = btn.querySelector('[data-sync-conflict]');
+    if (pendingEl) {
+      pendingEl.textContent = String(pending);
+      pendingEl.hidden = pending <= 0;
+    }
+    if (conflictEl) {
+      conflictEl.textContent = String(conflicts);
+      conflictEl.hidden = conflicts <= 0;
+    }
+
+    const parts = [state.syncing ? 'Syncing vault' : 'Sync vault now'];
+    if (pending > 0) parts.push(`${pending} pending`);
+    if (conflicts > 0) parts.push(`${conflicts} ${conflicts === 1 ? 'conflict' : 'conflicts'}`);
+    const label = parts.join(' · ');
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+  });
+
+  const footer = el('sidebar-sync-status');
+  if (!footer) return;
+  if (IS_STATIC) {
+    footer.textContent = 'Read-only snapshot';
+    return;
+  }
+  const timePart = lastAt ? `Synced ${lastAt}` : 'Not synced';
+  const pendingPart = `${pending} pending`;
+  const conflictHtml =
+    conflicts > 0
+      ? ` · <span class="sidebar-footer-conflict">${conflicts} ${conflicts === 1 ? 'conflict' : 'conflicts'}</span>`
+      : '';
+  footer.innerHTML = `${escapeHtml(timePart)} · ${escapeHtml(pendingPart)}${conflictHtml}`;
+}
+
+async function runSyncNow() {
+  if (IS_STATIC || state.syncing) return;
+  state.syncing = true;
+  renderSyncStatus();
+  try {
+    const res = await apiFetch('/api/sync/now', { method: 'POST', body: '{}' });
+    if (!res.ok) {
+      showStatus(res.data.error || 'Sync failed', 'error');
+      return;
+    }
+    const { imported = 0, written_back = 0, conflicts = 0 } = res.data;
+    if (res.data.vault) {
+      state.vault = res.data.vault;
+    }
+    if (state.view === 'notes' && state.mode === 'edit') {
+      await fetchAllNotesLookup();
+      state.notes = await fetchNotes();
+      renderSidebar();
+      renderNoteList();
+    } else {
+      await refreshView();
+    }
+
+    if (conflicts > 0) {
+      showStatus(
+        `Synced · ${imported} imported · ${written_back} written back · ${conflicts} ${conflicts === 1 ? 'conflict' : 'conflicts'}`,
+        'error',
+        {
+          label: 'Inspect',
+          onClick: () =>
+            guardUnsaved(() => {
+              state.view = 'vault';
+              state.mode = 'read';
+              refreshView();
+            }),
+        }
+      );
+    } else if (imported === 0 && written_back === 0) {
+      showStatus('Synced · Vault is up to date.', 'ok');
+    } else {
+      showStatus(
+        `Synced · ${imported} imported · ${written_back} written back · 0 conflicts`,
+        'ok'
+      );
+    }
+  } catch (err) {
+    showStatus(err.message || 'Unable to sync vault', 'error');
+  } finally {
+    state.syncing = false;
+    renderSyncStatus();
+  }
+}
+
+/* ---------- Multi-Select Batch Mode ---------- */
+
+function setSelectionMode(enabled) {
+  if (IS_STATIC && enabled) return;
+  state.selectionMode = Boolean(enabled);
+  if (!state.selectionMode) {
+    state.selectedPaths.clear();
+  }
+  const pane = el('list-pane');
+  if (pane) pane.dataset.selecting = String(state.selectionMode);
+  renderNoteList();
+  updateDetailToolbar();
+}
+
+function updateBatchBar() {
+  const selecting = state.selectionMode && !IS_STATIC;
+  const bar = el('batch-action-bar');
+  const countLabel = el('batch-count-label');
+  const moveBtn = el('btn-batch-move');
+  const trashBtn = el('btn-batch-trash');
+  const selectBtn = el('btn-toggle-select');
+  const doneBtn = el('btn-done-select');
+  const selectAllBtn = el('btn-select-all');
+  const listCount = el('list-count');
+
+  const visiblePaths = state.notes.map((n) => n.path);
+  // Prune any selected path that is no longer in the current filtered list
+  for (const p of Array.from(state.selectedPaths)) {
+    if (!visiblePaths.includes(p)) state.selectedPaths.delete(p);
+  }
+  const selCount = state.selectedPaths.size;
+
+  if (selectBtn) selectBtn.hidden = IS_STATIC || selecting || state.notes.length === 0;
+  if (doneBtn) doneBtn.hidden = !selecting;
+  if (selectAllBtn) {
+    selectAllBtn.hidden = !selecting || state.notes.length === 0;
+    const allSelected = state.notes.length > 0 && selCount === state.notes.length;
+    selectAllBtn.textContent = allSelected ? 'Deselect All' : 'Select All';
+  }
+  if (listCount) listCount.hidden = selecting;
+
+  if (bar) bar.hidden = !selecting;
+  if (countLabel) countLabel.textContent = `${selCount} selected`;
+  if (moveBtn) moveBtn.disabled = selCount === 0;
+  if (trashBtn) trashBtn.disabled = selCount === 0;
+}
+
+function openBatchMoveSheet() {
+  if (!state.selectedPaths.size || IS_STATIC) return;
+  const count = state.selectedPaths.size;
+  el('batch-move-desc').textContent =
+    `Move ${count} selected ${count === 1 ? 'note' : 'notes'} to a folder. All [[wikilinks]] remain intact.`;
+  el('batch-move-error').hidden = true;
+  if (state.folder && state.folder !== '__all__' && state.folder !== '10-notes') {
+    el('batch-move-folder').value = '10-notes';
+  }
+  openSheet('sheet-batch-move');
+}
+
+function openBatchTrashSheet() {
+  if (!state.selectedPaths.size || IS_STATIC) return;
+  state.pendingBatchTrash = true;
+  const count = state.selectedPaths.size;
+  const days = state.vault?.trash_retention_days || 30;
+  el('sheet-delete-title').textContent =
+    count === 1 ? 'Move to Recently Deleted?' : `Move ${count} Notes to Recently Deleted?`;
+  el('delete-note-desc').textContent =
+    count === 1
+      ? `This note will stay in Recently Deleted for ${days} days and can be restored anytime.`
+      : `These ${count} notes will stay in Recently Deleted for ${days} days and can be restored anytime.`;
+  openSheet('sheet-delete');
+}
+
+async function batchRestoreTrashedNotes(trashIds) {
+  if (!trashIds?.length || IS_STATIC) return;
+  const res = await apiFetch('/api/trash/batch/restore', {
+    method: 'POST',
+    body: JSON.stringify({ ids: trashIds }),
+  });
+  if (!res.ok) {
+    showStatus(res.data.error || 'Unable to restore notes', 'error');
+    return;
+  }
+  const n = (res.data.restored || []).length;
+  showStatus(`Restored ${n} ${n === 1 ? 'note' : 'notes'}.`, 'ok');
+  await refreshView();
+}
+
 /* ---------- Status Banner ---------- */
 
 function showStatus(message, tone = 'ok', action = null) {
@@ -274,7 +514,7 @@ function buildStaticGraph(centerTitle, depth, limit) {
   const byTitle = new Map(notes.map((n) => [n.title, n]));
   const focal = centerTitle && byTitle.has(centerTitle)
     ? centerTitle
-    : (notes.find((n) => n.path === 'INDEX.md')?.title || notes[0]?.title || null);
+    : (notes[0]?.title || null);
 
   const selected = [];
   const visited = new Set();
@@ -486,6 +726,8 @@ function syncBadges() {
   if (sbTrash) {
     sbTrash.textContent = String(state.vault?.trash_count || 0);
   }
+
+  renderSyncStatus();
 }
 
 function renderSidebar() {
@@ -580,7 +822,17 @@ function renderNoteList() {
   const listEl = el('note-list');
   const heading = state.tag ? `#${state.tag}` : folderLabel(state.folder);
   el('list-heading').textContent = heading;
+  const mobileHeading = el('mobile-list-heading');
+  if (mobileHeading) mobileHeading.textContent = heading;
   el('list-count').textContent = `${state.notes.length} ${state.notes.length === 1 ? 'note' : 'notes'}`;
+
+  if (state.selectionMode && !state.notes.length) {
+    state.selectionMode = false;
+    state.selectedPaths.clear();
+    const pane = el('list-pane');
+    if (pane) pane.dataset.selecting = 'false';
+  }
+  updateBatchBar();
 
   const filterRow = el('active-filter-row');
   if (state.tag || state.query.trim()) {
@@ -594,16 +846,22 @@ function renderNoteList() {
   }
 
   if (!state.notes.length) {
+    const totalVaultNotes = state.vault?.note_count || 0;
+    const isFreshVault = !state.query.trim() && !state.tag && state.folder === '__all__' && totalVaultNotes === 0;
     const emptyTitle = state.query.trim()
       ? 'No Matching Notes'
-      : state.folder === '00-inbox'
-        ? 'Inbox Is Clear'
-        : `No Notes in ${heading}`;
+      : isFreshVault
+        ? 'Start Your Vault'
+        : state.folder === '00-inbox'
+          ? 'Inbox Is Clear'
+          : `No Notes in ${heading}`;
     const emptyDesc = state.query.trim()
       ? 'Try a different term or clear your active filter.'
-      : state.folder === '00-inbox'
-        ? 'Capture new ideas here and archive them into Notes, Projects, or People.'
-        : 'Create a note with valid frontmatter and connect it with [[wikilinks]].';
+      : isFreshVault
+        ? 'Notes are stored as plain Markdown files. Create your first note to begin.'
+        : state.folder === '00-inbox'
+          ? 'Capture new ideas here and archive them into Notes, Projects, or People.'
+          : 'Create a note with valid frontmatter and connect it with [[wikilinks]].';
     const actionBtn = IS_STATIC
       ? ''
       : `<button class="btn btn--tinted btn--compact" type="button" id="btn-empty-create">Create Note</button>`;
@@ -620,33 +878,40 @@ function renderNoteList() {
     return;
   }
 
+  const selecting = state.selectionMode && !IS_STATIC;
   listEl.innerHTML = `
-    <div class="list">
+    <div class="list ${selecting ? 'list--selecting' : ''}">
       ${state.notes
         .map((n) => {
-          const selected = n.path === state.selectedPath;
+          const isPicked = selecting ? state.selectedPaths.has(n.path) : n.path === state.selectedPath;
           const dateLabel = n.updated || n.created || '';
           const tagsPreview = (n.tags || []).slice(0, 3).map((t) => `#${escapeHtml(t)}`).join(' ');
           const conflictTag = n.has_conflict
             ? `<span class="status-pill status-pill--error">${ICONS.alert}Conflict</span>`
             : '';
+          const checkHtml = selecting
+            ? `<span class="select-check ${isPicked ? 'select-check--checked' : ''}" aria-hidden="true">${isPicked ? ICONS.check : ''}</span>`
+            : '';
           return `
             <button
               type="button"
-              class="list-row note-row"
-              role="option"
+              class="list-row note-row ${selecting ? 'note-row--selectable' : ''}"
+              role="${selecting ? 'checkbox' : 'option'}"
               data-path="${escapeHtml(n.path)}"
-              aria-selected="${selected ? 'true' : 'false'}"
+              aria-${selecting ? 'checked' : 'selected'}="${isPicked ? 'true' : 'false'}"
             >
-              <div class="note-row-top">
-                <span class="note-row-title">${escapeHtml(n.title)}</span>
-              </div>
-              ${n.excerpt ? `<span class="note-row-excerpt">${escapeHtml(n.excerpt)}</span>` : ''}
-              <div class="note-row-meta">
-                ${conflictTag}
-                <span>${escapeHtml(folderLabel(n.folder))}</span>
-                ${dateLabel ? `<span>· ${escapeHtml(dateLabel)}</span>` : ''}
-                ${tagsPreview ? `<span>· ${tagsPreview}</span>` : ''}
+              ${checkHtml}
+              <div class="note-row-body">
+                <div class="note-row-top">
+                  <span class="note-row-title">${escapeHtml(n.title)}</span>
+                </div>
+                ${n.excerpt ? `<span class="note-row-excerpt">${escapeHtml(n.excerpt)}</span>` : ''}
+                <div class="note-row-meta">
+                  ${conflictTag}
+                  <span>${escapeHtml(folderLabel(n.folder))}</span>
+                  ${dateLabel ? `<span>· ${escapeHtml(dateLabel)}</span>` : ''}
+                  ${tagsPreview ? `<span>· ${tagsPreview}</span>` : ''}
+                </div>
               </div>
             </button>
           `;
@@ -658,6 +923,12 @@ function renderNoteList() {
   listEl.querySelectorAll('[data-path]').forEach((row) => {
     row.addEventListener('click', () => {
       const targetPath = row.dataset.path;
+      if (state.selectionMode) {
+        if (state.selectedPaths.has(targetPath)) state.selectedPaths.delete(targetPath);
+        else state.selectedPaths.add(targetPath);
+        renderNoteList();
+        return;
+      }
       if (targetPath === state.selectedPath && state.mode === 'edit') return;
       guardUnsaved(() => openNote(targetPath, true));
     });
@@ -669,6 +940,8 @@ function updateDetailToolbar() {
   const hasNote = isNoteView && Boolean(state.detail);
   const editing = hasNote && state.mode === 'edit' && !IS_STATIC;
   const hasConflict = hasNote && Boolean(state.detail?.conflict);
+  const root = el('app-root');
+  if (root) root.dataset.editing = String(editing);
 
   el('detail-mode-wrap').hidden = !hasNote || IS_STATIC || editing;
   el('btn-toggle-inspector').hidden = !hasNote;
@@ -679,10 +952,21 @@ function updateDetailToolbar() {
 
   el('btn-cancel-edit').hidden = !editing;
   el('btn-save-note').hidden = !editing;
+
+  // Enforce Apple HIG ceiling: at most ONE prominent button per view across all states
+  const demoteNew =
+    hasConflict ||
+    state.selectionMode ||
+    (state.view === 'graph' && state.graphNodeSelected);
   const newBtn = el('btn-new-note');
   newBtn.hidden = editing || IS_STATIC || state.view === 'vault' || state.view === 'trash';
-  newBtn.classList.toggle('btn--prominent', !hasConflict);
-  newBtn.classList.toggle('btn--tinted', hasConflict);
+  newBtn.classList.toggle('btn--prominent', !demoteNew);
+  newBtn.classList.toggle('btn--tinted', demoteNew);
+
+  const mobileNew = el('btn-new-mobile');
+  if (mobileNew) {
+    mobileNew.hidden = IS_STATIC || state.selectionMode;
+  }
 
   if (state.view === 'graph') {
     el('detail-toolbar-title').textContent = 'Neighbor Graph';
@@ -993,26 +1277,41 @@ function renderNoteDetail() {
   if (!state.detail) {
     el('inspector-column').hidden = true;
     const isEmptyFolder = state.notes.length === 0;
+    const totalVaultNotes = state.vault?.note_count || 0;
+    const isFreshVault = isEmptyFolder && !state.query.trim() && !state.tag && state.folder === '__all__' && totalVaultNotes === 0;
     const folderTitle = state.tag ? `#${state.tag}` : folderLabel(state.folder);
     const emptyTitle = isEmptyFolder
       ? (state.query.trim()
           ? 'No Matching Notes'
-          : state.folder === '00-inbox'
-            ? 'Inbox Is Clear'
-            : `No Notes in ${folderTitle}`)
+          : isFreshVault
+            ? 'Start Your Vault'
+            : state.folder === '00-inbox'
+              ? 'Inbox Is Clear'
+              : `No Notes in ${folderTitle}`)
       : 'Select a Note';
     const emptyDesc = isEmptyFolder
       ? (state.query.trim()
           ? 'Try another search query or clear your active filter.'
-          : state.folder === '00-inbox'
-            ? 'New ideas captured here can be archived into Notes, Projects, or People.'
-            : 'Use New Note in the toolbar to start writing with frontmatter and [[wikilinks]].')
+          : isFreshVault
+            ? 'Your notes live as plain Markdown files on disk. Press N or click New Note to begin.'
+            : state.folder === '00-inbox'
+              ? 'New ideas captured here can be archived into Notes, Projects, or People.'
+              : 'Use New Note in the toolbar to start writing with frontmatter and [[wikilinks]].')
       : 'Choose a note from the list to read its content, follow [[wikilinks]], or inspect backlinks.';
+    const shortcutHints = IS_STATIC
+      ? ''
+      : `
+        <div class="empty-state-shortcuts" aria-hidden="true">
+          <span class="kbd-hint">N New Note</span>
+          <span class="kbd-hint">⌘K Command Palette</span>
+        </div>
+      `;
     container.innerHTML = `
       <div class="empty-state">
         <span class="empty-state-icon">${isEmptyFolder ? folderIcon(state.folder) : ICONS.notes}</span>
         <h2 class="t-title-2">${escapeHtml(emptyTitle)}</h2>
         <p class="t-subhead t-secondary">${escapeHtml(emptyDesc)}</p>
+        ${shortcutHints}
       </div>
     `;
     return;
@@ -1071,7 +1370,7 @@ function renderNoteDetail() {
         </div>
         <div class="editor-dropzone" id="editor-dropzone">
           <label class="visually-hidden" for="note-editor-textarea">Markdown Source</label>
-          <textarea class="editor-textarea" id="note-editor-textarea" spellcheck="true" aria-autocomplete="list" aria-controls="editor-autocomplete">${escapeHtml(state.draftContent)}</textarea>
+          <textarea class="editor-textarea" id="note-editor-textarea" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" data-gramm="false" data-lt-active="false" aria-autocomplete="list" aria-controls="editor-autocomplete">${escapeHtml(state.draftContent)}</textarea>
         </div>
         <div class="autocomplete-popover" id="editor-autocomplete" role="listbox" aria-label="Editor Suggestions" hidden></div>
         <p class="t-footnote t-secondary">Type <code>[[</code> for note links or <code>#</code> for tags · Paste or drop PNG/JPEG/GIF/WebP images · Press ⌘S to save.</p>
@@ -1080,6 +1379,7 @@ function renderNoteDetail() {
 
     const textarea = el('note-editor-textarea');
     const dropzone = el('editor-dropzone');
+    attachLiteralSourceGuard(textarea);
 
     textarea.addEventListener('input', () => {
       state.draftContent = textarea.value;
@@ -1210,7 +1510,7 @@ function renderNoteDetail() {
           <button type="button" class="btn btn--tinted btn--compact" id="btn-footer-rename">Rename</button>
           ${n.folder === '00-inbox' ? '<button type="button" class="btn btn--tinted btn--compact" id="btn-footer-archive">Archive Note</button>' : ''}
           <button type="button" class="btn btn--tinted btn--compact" id="btn-footer-graph">Show in Graph</button>
-          ${n.path !== 'INDEX.md' && n.path !== 'ARCHITECTURE.md' ? '<button type="button" class="btn btn--plain btn--compact" id="btn-footer-delete" style="color:var(--red-text)">Move to Trash</button>' : ''}
+          <button type="button" class="btn btn--plain btn--compact btn--danger-text" id="btn-footer-delete">Move to Trash</button>
         </div>
       </div>
     `;
@@ -1290,6 +1590,7 @@ function renderNoteDetail() {
 /* ---------- Graph, Vault Health, Trash Views ---------- */
 
 async function renderGraphView() {
+  state.graphNodeSelected = false;
   updateDetailToolbar();
   const data = await fetchGraph();
   state.graphData = data;
@@ -1308,6 +1609,8 @@ async function renderGraphView() {
   selectedCard.hidden = true;
 
   renderNeighborGraph(wrap, data, (node) => {
+    state.graphNodeSelected = true;
+    updateDetailToolbar();
     selectedCard.hidden = false;
     selectedCard.innerHTML = `
       <div>
@@ -1619,6 +1922,14 @@ function buildPaletteItems(query) {
       icon: ICONS.plus,
       run: () => guardUnsaved(() => openNewNoteSheet()),
     });
+    commands.push({
+      id: 'cmd-sync',
+      group: 'Commands',
+      label: 'Sync Vault Now',
+      meta: 'Reconcile',
+      icon: ICONS.check,
+      run: () => runSyncNow(),
+    });
   }
   if (state.detail && !IS_STATIC) {
     commands.push({
@@ -1637,16 +1948,14 @@ function buildPaletteItems(query) {
       icon: ICONS.edit,
       run: () => guardUnsaved(() => openRenameSheet()),
     });
-    if (state.detail.note.path !== 'INDEX.md' && state.detail.note.path !== 'ARCHITECTURE.md') {
-      commands.push({
-        id: 'cmd-trash-cur',
-        group: 'Commands',
-        label: `Move "${state.detail.note.title}" to Trash`,
-        meta: '30-day retention',
-        icon: ICONS.trash,
-        run: () => guardUnsaved(() => openDeleteSheet()),
-      });
-    }
+    commands.push({
+      id: 'cmd-trash-cur',
+      group: 'Commands',
+      label: `Move "${state.detail.note.title}" to Trash`,
+      meta: '30-day retention',
+      icon: ICONS.trash,
+      run: () => guardUnsaved(() => openDeleteSheet()),
+    });
   }
 
   commands.push(
@@ -1907,6 +2216,12 @@ async function refreshMetadataOnly() {
 }
 
 async function refreshView() {
+  if (state.view !== 'notes' && state.selectionMode) {
+    state.selectionMode = false;
+    state.selectedPaths.clear();
+    const pane = el('list-pane');
+    if (pane) pane.dataset.selecting = 'false';
+  }
   const root = el('app-root');
   root.dataset.view = state.view;
   el('view-note').hidden = state.view !== 'notes';
@@ -2008,7 +2323,9 @@ function openArchiveSheet() {
 
 function openDeleteSheet() {
   if (!state.detail || IS_STATIC) return;
+  state.pendingBatchTrash = false;
   const days = state.vault?.trash_retention_days || 30;
+  el('sheet-delete-title').textContent = 'Move to Recently Deleted?';
   el('delete-note-desc').textContent = `"${state.detail.note.title}" will stay in Recently Deleted for ${days} days and can be restored anytime.`;
   openSheet('sheet-delete');
 }
@@ -2103,6 +2420,71 @@ async function resolveActiveConflict(strategy) {
 /* ---------- Event Binding ---------- */
 
 function bindEvents() {
+  // Guard static source textareas against OS smart dashes/quotes
+  attachLiteralSourceGuard(el('new-note-body'));
+  attachLiteralSourceGuard(el('conflict-merged-editor'));
+
+  // Compact Sync Now pill buttons (list toolbar & detail toolbar)
+  document.querySelectorAll('[data-sync-trigger]').forEach((btn) => {
+    btn.addEventListener('click', () => runSyncNow());
+  });
+
+  // Multi-select batch edit controls
+  el('btn-toggle-select')?.addEventListener('click', () => {
+    guardUnsaved(() => setSelectionMode(true));
+  });
+  el('btn-done-select')?.addEventListener('click', () => setSelectionMode(false));
+  el('btn-select-all')?.addEventListener('click', () => {
+    const allSelected = state.notes.length > 0 && state.selectedPaths.size === state.notes.length;
+    if (allSelected) {
+      state.selectedPaths.clear();
+    } else {
+      state.notes.forEach((n) => state.selectedPaths.add(n.path));
+    }
+    renderNoteList();
+  });
+  el('btn-batch-move')?.addEventListener('click', () => openBatchMoveSheet());
+  el('btn-batch-trash')?.addEventListener('click', () => openBatchTrashSheet());
+
+  // Batch Move Form
+  el('form-batch-move')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const paths = Array.from(state.selectedPaths);
+    if (!paths.length) return;
+    const folder = el('batch-move-folder').value;
+    const errEl = el('batch-move-error');
+    errEl.hidden = true;
+
+    const res = await apiFetch('/api/notes/batch/move', {
+      method: 'POST',
+      body: JSON.stringify({ paths, folder }),
+    });
+    if (!res.ok) {
+      errEl.textContent = res.data.error || 'Unable to move selected notes';
+      errEl.hidden = false;
+      return;
+    }
+    closeSheets();
+    const moved = res.data.moved || [];
+    const errors = res.data.errors || [];
+    // Update selectedPath if the currently open note moved
+    const curMove = moved.find((m) => m.from === state.selectedPath);
+    if (curMove) state.selectedPath = curMove.to;
+    setSelectionMode(false);
+    await refreshView();
+    if (errors.length) {
+      showStatus(
+        `Moved ${moved.length} ${moved.length === 1 ? 'note' : 'notes'} to ${folderLabel(folder)} (${errors.length} skipped: ${errors[0].error}).`,
+        'error'
+      );
+    } else {
+      showStatus(
+        `Moved ${moved.length} ${moved.length === 1 ? 'note' : 'notes'} to ${folderLabel(folder)}.`,
+        'ok'
+      );
+    }
+  });
+
   // Warn before tab/browser close when editor has unsaved changes
   window.addEventListener('beforeunload', (e) => {
     if (isEditorDirty()) {
@@ -2438,8 +2820,63 @@ function bindEvents() {
     await openNote(res.data.note.path, true);
   });
 
-  // Move to Trash Confirm (Reversible 30-day soft delete + Undo banner)
+  // Move to Trash Confirm (Single or Batch Reversible 30-day soft delete + Undo banner)
   el('btn-confirm-delete').addEventListener('click', async () => {
+    if (state.pendingBatchTrash) {
+      state.pendingBatchTrash = false;
+      const paths = Array.from(state.selectedPaths);
+      if (!paths.length) {
+        closeSheets();
+        return;
+      }
+      const baseHashes = {};
+      for (const p of paths) {
+        if (state.detail && state.detail.note.path === p) {
+          baseHashes[p] = state.detail.hash;
+        } else {
+          const item = state.notes.find((n) => n.path === p);
+          if (item?.hash) baseHashes[p] = item.hash;
+        }
+      }
+      const res = await apiFetch('/api/notes/batch/trash', {
+        method: 'POST',
+        body: JSON.stringify({ paths, base_hashes: baseHashes }),
+      });
+      closeSheets();
+      if (!res.ok && res.status !== 409) {
+        showStatus(res.data.error || 'Unable to move selected notes to Recently Deleted', 'error');
+        return;
+      }
+      const trashed = res.data.trashed || [];
+      const conflicts = res.data.conflicts || [];
+      for (const t of trashed) clearLocalDraft(t.original_path);
+      if (state.selectedPath && trashed.some((t) => t.original_path === state.selectedPath)) {
+        state.selectedPath = null;
+        state.detail = null;
+        el('app-root').dataset.mobileDetail = 'false';
+      }
+      setSelectionMode(false);
+      await refreshView();
+      const trashIds = trashed.map((t) => t.id).filter(Boolean);
+      if (conflicts.length && trashed.length) {
+        showStatus(
+          `Moved ${trashed.length} to Recently Deleted · ${conflicts.length} modified on disk (preserved as conflicts).`,
+          'error',
+          { label: 'Undo', onClick: () => batchRestoreTrashedNotes(trashIds) }
+        );
+      } else if (conflicts.length) {
+        openConflictSheet(conflicts[0]);
+        showStatus(`${conflicts.length} selected ${conflicts.length === 1 ? 'note' : 'notes'} changed on disk — conflicts preserved.`, 'error');
+      } else if (trashed.length) {
+        showStatus(
+          `Moved ${trashed.length} ${trashed.length === 1 ? 'note' : 'notes'} to Recently Deleted.`,
+          'ok',
+          trashIds.length ? { label: 'Undo', onClick: () => batchRestoreTrashedNotes(trashIds) } : null
+        );
+      }
+      return;
+    }
+
     if (!state.detail) return;
     const deletedTitle = state.detail.note.title;
     const relPath = state.detail.note.path;
@@ -2534,7 +2971,10 @@ function bindEvents() {
     if (e.key === 'Escape') {
       if (!el('sheet-backdrop').hidden) {
         state.pendingUnsavedAction = null;
+        state.pendingBatchTrash = false;
         closeSheets();
+      } else if (state.selectionMode) {
+        setSelectionMode(false);
       } else if (state.mode === 'edit') {
         exitEditMode();
       }

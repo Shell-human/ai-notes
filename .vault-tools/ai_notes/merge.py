@@ -28,6 +28,7 @@ from .parser import parse_note_file
 from .storage import (
     hash_file,
     hash_text,
+    is_system_file,
     iter_note_paths,
     normalize_newlines,
     read_json_safe,
@@ -264,6 +265,8 @@ def load_manifest(config: VaultConfig) -> dict[str, dict[str, str]]:
         return {}
     out: dict[str, dict[str, str]] = {}
     for rel_path, entry in notes.items():
+        if is_system_file(config, str(rel_path)):
+            continue
         if isinstance(entry, dict) and "hash" in entry:
             out[str(rel_path)] = {
                 "title": str(entry.get("title", "")),
@@ -420,6 +423,10 @@ def apply_view_write(
     MergeConflict preserving both versions is stored and returned.
     """
     purge_expired_trash(config)
+    if is_system_file(config, rel_path):
+        # System documents (INDEX.md, ARCHITECTURE.md) never participate in user sync;
+        # ignore edits/deletions cleanly without creating, deleting, or conflicting.
+        return MergeResult(path=rel_path.replace("\\", "/").strip("/"), action=MergeAction.UNCHANGED)
     target = resolve_note_path(config, rel_path, allow_missing=True)
     rel_posix = target.relative_to(config.root).as_posix()
 
@@ -527,8 +534,11 @@ def reconcile_vault_with_view(
     vault_trashed = {e.original_path for e in trash_items.values()}
 
     all_paths = sorted(
-        set(manifest.keys()) | vault_active | vault_trashed | set(purged.keys()) | set(view_notes.keys())
+        p
+        for p in (set(manifest.keys()) | vault_active | vault_trashed | set(purged.keys()) | set(view_notes.keys()))
+        if not is_system_file(config, p)
     )
+    ignored_system = sorted(p for p in view_notes.keys() if is_system_file(config, p))
     results: list[MergeResult] = []
     conflicts_found: list[MergeConflict] = []
 
@@ -571,8 +581,69 @@ def reconcile_vault_with_view(
         "reconciled_at": _utc_now(),
         "total": len(results),
         "conflict_count": len(conflicts_found),
+        "ignored_system_files": ignored_system,
         "results": [r.to_dict() for r in results],
     }
+
+
+def load_sync_status(config: VaultConfig) -> dict[str, Any]:
+    """Read last-sync telemetry from .vault-state/sync-status.json."""
+    raw = read_json_safe(config.sync_status_file, default={})
+    return raw if isinstance(raw, dict) else {}
+
+
+def sync_now(config: VaultConfig) -> dict[str, Any]:
+    """Reconcile canonical vault files + .trash/ against .vault-manifest.json immediately.
+
+    Advances the manifest for every clean (non-conflicted) change while preserving
+    active conflicts untouched, returning truthful imported / updated / removed /
+    written_back / conflict counts.
+    """
+    purge_expired_trash(config)
+    idx = build_index(config, write=True)
+    manifest = load_manifest(config)
+    conflicts = load_conflicts(config)
+
+    vault_hashes = {n.path: n.hash for n in idx.notes}
+    manifest_hashes = {p: e["hash"] for p, e in manifest.items()}
+
+    added = [p for p in vault_hashes if p not in manifest_hashes and p not in conflicts]
+    modified = [
+        p
+        for p, h in vault_hashes.items()
+        if p in manifest_hashes and manifest_hashes[p] != h and p not in conflicts
+    ]
+    removed = [p for p in manifest_hashes if p not in vault_hashes and p not in conflicts]
+
+    # Advance manifest cleanly for every non-conflicted note
+    next_manifest = dict(manifest)
+    by_path = {n.path: n for n in idx.notes}
+    for p in added + modified:
+        rec = by_path[p]
+        text, _, _ = hash_file(config.root / p)
+        next_manifest[p] = {"title": rec.title, "hash": rec.hash}
+        save_base_snapshot(config, p, text)
+    for p in removed:
+        next_manifest.pop(p, None)
+        delete_base_snapshot(config, p)
+
+    write_json_atomic(config.manifest_file, _serialize_manifest(config, next_manifest), indent=2)
+
+    synced_at = _utc_now()
+    imported_count = len(added) + len(modified)
+    written_back_count = len(removed)
+    status_payload = {
+        "synced_at": synced_at,
+        "imported": imported_count,
+        "added": len(added),
+        "updated": len(modified),
+        "removed": len(removed),
+        "written_back": written_back_count,
+        "conflicts": len(conflicts),
+        "pending": len(conflicts),
+    }
+    write_json_atomic(config.sync_status_file, status_payload, indent=2)
+    return status_payload
 
 
 def resolve_conflict(

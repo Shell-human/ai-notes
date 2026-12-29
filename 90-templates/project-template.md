@@ -19,4 +19,4 @@ Define the concrete outcome and success criteria.
 
 ## Related
 
-- [[Index]]
+Link related notes with [[wikilinks]].

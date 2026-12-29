@@ -18,10 +18,11 @@ from ai_notes.merge import (
     load_manifest,
     reconcile_vault_with_view,
     resolve_conflict,
+    sync_now,
     three_way_compare,
     write_manifest,
 )
-from ai_notes.models import MergeAction
+from ai_notes.models import MergeAction, NoteLifecycle
 from ai_notes.storage import hash_text
 
 
@@ -145,6 +146,59 @@ class TestThreeWayMerge(unittest.TestCase):
             )
             self.assertEqual(summary["conflict_count"], 0)
             self.assertEqual(note.read_text(encoding="utf-8"), v1)
+
+    def test_system_files_ignored_in_sync_and_sync_now_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            index_file = root / "INDEX.md"
+            arch_file = root / "ARCHITECTURE.md"
+            index_orig = "---\ntitle: Index\ntags: [index]\n---\nVault map.\n"
+            arch_orig = "---\ntitle: Architecture\ntags: [architecture]\n---\nSpec.\n"
+            index_file.write_text(index_orig, encoding="utf-8")
+            arch_file.write_text(arch_orig, encoding="utf-8")
+
+            note = root / "10-notes" / "user.md"
+            note.parent.mkdir(parents=True)
+            v0 = "---\ntitle: User\ntags: []\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\nInitial.\n"
+            note.write_text(v0, encoding="utf-8")
+
+            cfg = VaultConfig.from_root(root)
+            manifest = write_manifest(cfg)
+            self.assertNotIn("INDEX.md", manifest)
+            self.assertNotIn("ARCHITECTURE.md", manifest)
+
+            # Direct apply_view_write delete on system file is ignored and never deletes disk file
+            r_del = apply_view_write(cfg, "INDEX.md", view_content=None, base_hash="fake", view_state=NoteLifecycle.PURGED)
+            self.assertEqual(r_del.action, MergeAction.UNCHANGED)
+            self.assertEqual(index_file.read_text(encoding="utf-8"), index_orig)
+
+            # Reconcile payload carrying system file edits/deletes ignores them without conflict or disk write
+            summary = reconcile_vault_with_view(
+                cfg,
+                {
+                    "INDEX.md": {"content": None, "base_hash": "abc", "state": "purged"},
+                    "ARCHITECTURE.md": {"content": "hijack", "base_hash": None, "state": "active"},
+                    "10-notes/user.md": {"content": v0, "base_hash": hash_text(v0), "state": "active"},
+                },
+            )
+            self.assertEqual(summary["conflict_count"], 0)
+            self.assertEqual(summary["ignored_system_files"], ["ARCHITECTURE.md", "INDEX.md"])
+            self.assertEqual(index_file.read_text(encoding="utf-8"), index_orig)
+            self.assertEqual(arch_file.read_text(encoding="utf-8"), arch_orig)
+
+            # External disk change -> sync_now reports imported=1, conflicts=0, and advances manifest
+            note.write_text(v0.replace("Initial.", "Disk update."), encoding="utf-8")
+            sync_res = sync_now(cfg)
+            self.assertEqual(sync_res["imported"], 1)
+            self.assertEqual(sync_res["written_back"], 0)
+            self.assertEqual(sync_res["conflicts"], 0)
+            self.assertEqual(sync_res["pending"], 0)
+            self.assertTrue(cfg.sync_status_file.is_file())
+
+            # Second sync_now with no changes is a clean no-op
+            sync_res2 = sync_now(cfg)
+            self.assertEqual(sync_res2["imported"], 0)
+            self.assertEqual(sync_res2["conflicts"], 0)
 
 
 if __name__ == "__main__":

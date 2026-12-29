@@ -41,6 +41,15 @@ DEFAULT_SKIP_FILES: frozenset[str] = frozenset(
     }
 )
 
+# Vault-root system documents: preserved on disk as root map & architecture docs,
+# but excluded from user notes, search, graph, counts, tags, trash, and sync payloads.
+DEFAULT_SYSTEM_FILES: frozenset[str] = frozenset(
+    {
+        "INDEX.md",
+        "ARCHITECTURE.md",
+    }
+)
+
 REQUIRED_FRONTMATTER_KEYS: tuple[str, ...] = ("title", "tags", "created", "updated")
 
 
@@ -54,6 +63,7 @@ class VaultConfig:
     state_dir: pathlib.Path
     bases_dir: pathlib.Path
     conflicts_file: pathlib.Path
+    sync_status_file: pathlib.Path
     trash_dir: pathlib.Path
     trash_index_file: pathlib.Path
     attachments_dir: pathlib.Path
@@ -62,6 +72,7 @@ class VaultConfig:
     folders: tuple[tuple[str, str], ...] = DEFAULT_FOLDERS
     skip_dirs: frozenset[str] = DEFAULT_SKIP_DIRS
     skip_files: frozenset[str] = DEFAULT_SKIP_FILES
+    system_files: frozenset[str] = DEFAULT_SYSTEM_FILES
     shard_threshold: int = 1000
     default_graph_limit: int = 40
     default_graph_depth: int = 2
@@ -94,6 +105,10 @@ class VaultConfig:
         if isinstance(overrides.get("skip_files"), list):
             skip_files.update(str(item) for item in overrides["skip_files"])
 
+        system_files = set(DEFAULT_SYSTEM_FILES)
+        if isinstance(overrides.get("system_files"), list):
+            system_files.update(str(item) for item in overrides["system_files"])
+
         folders = DEFAULT_FOLDERS
         if isinstance(overrides.get("folders"), list):
             parsed_folders: list[tuple[str, str]] = []
@@ -115,6 +130,7 @@ class VaultConfig:
             state_dir=state_dir,
             bases_dir=state_dir / "bases",
             conflicts_file=state_dir / "conflicts.json",
+            sync_status_file=state_dir / "sync-status.json",
             trash_dir=trash_dir,
             trash_index_file=trash_dir / ".trash-index.json",
             attachments_dir=attachments_dir,
@@ -123,6 +139,7 @@ class VaultConfig:
             folders=folders,
             skip_dirs=frozenset(skip_dirs),
             skip_files=frozenset(skip_files),
+            system_files=frozenset(system_files),
             shard_threshold=int(overrides.get("shard_threshold", 1000)),
             default_graph_limit=int(overrides.get("default_graph_limit", 40)),
             default_graph_depth=int(overrides.get("default_graph_depth", 2)),

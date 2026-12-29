@@ -76,12 +76,13 @@ class TestRenameAndAttachments(unittest.TestCase):
         self.assertIn("```markdown\n[[Old Title]]\n```", updated)
 
     def test_rename_propagates_links_atomically_and_handles_cjk(self) -> None:
+        anchor = create_note(self.cfg, title="知识总览", folder="10-notes", body="总览。")
         target = create_note(self.cfg, title="旧方案", folder="10-notes", body="核心设计。")
         ref1 = create_note(
             self.cfg,
             title="主笔记",
             folder="10-notes",
-            body="参考 [[旧方案]] 与 [[旧方案#细节|别名]]，以及 [[Index]]。",
+            body=f"参考 [[旧方案]] 与 [[旧方案#细节|别名]]，以及 [[{anchor.title}]]。",
         )
         write_manifest(self.cfg)
 

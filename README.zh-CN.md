@@ -42,7 +42,7 @@
 | **四态三路合并** | 通过 `.vault-manifest.json` 追踪 `active / trashed / purged / absent` 四种生命周期状态；双边编辑、软删 vs 编辑、彻底删除 vs 离线编辑均显式进入冲突队列保留双方。 |
 | **30 天「最近删除」** | 采用 Obsidian 原生 `.trash/` 软删除目录，保留 30 天、支持删除后一键 `Undo`、只读预览、防重名/防覆盖安全恢复、到期自动清理与彻底删除墓碑。 |
 | **安全改标题与全库联动** | 改标题时原子更新全库正文中的 `[[旧标题]]`、`[[旧标题#锚点]]`、`[[旧标题|别名]]`，严格避开代码块，并在引用笔记发生并发编辑时转入冲突队列，绝不静默覆盖。 |
-| **Apple HIG Web 视图** | 宽屏（`>= 900px`）三栏分屏、窄屏（`< 900px`）底部悬浮 4 标签栏；内置 `⌘K` 模糊命令面板、编辑态 `[[` 与 `#` 自动补全、未保存离开拦截与 `localStorage` 草稿恢复、有界 k-hop 邻居图谱及反向链接检查器。 |
+| **Apple HIG Web 视图** | 宽屏（`>= 900px`）三栏分屏、窄屏（`< 900px`）`34pt` 大标题与底部悬浮 4 标签栏；全视图常驻紧凑 `Sync` 按钮与侧栏底部单行同步状态、多选批量移动/删除（支持一键 Undo）、`⌘K` 模糊命令面板、`[[`/`#` 补全、逐字节原样源码编辑器（防 YAML `---` 被智能标点改写）、未保存保护与草稿恢复，以及 `760×420` 等比有界邻居图谱。 |
 | **图片附件管理** | 支持粘贴、拖拽或按钮选择上传 PNG / JPEG / GIF / WebP 至 `attachments/`；同时校验扩展名与文件魔数（拒绝 SVG 防 XSS）、限制 10 MiB、重名自动追加 `-2`/`-3` 后缀，阅读态原生渲染 `![[image.png]]`。 |
 | **大规模性能与校验** | 单趟 `stat (mtime_ns, size)` + SHA-256 双级增量索引、严格元数据/日期/重名/断链校验，以及 `build-web` 单文件离线 HTML 导出。 |
 
@@ -58,7 +58,7 @@ cd ai-notes
 python3 .vault-tools/vault.py serve --open
 ```
 
-默认监听本地回环 `http://127.0.0.1:8765`（内置 Origin CSRF 校验与严格 CSP 响应头）。
+默认监听本地回环 `http://127.0.0.1:8765/`（启动日志输出完整可点击 `http://<IP>:<端口>/` 地址，内置 Origin CSRF 校验与严格 CSP 响应头）。
 
 ### 2. 直接用 Obsidian 打开
 
@@ -104,12 +104,13 @@ flowchart LR
 | `vault.py validate [--strict]` | 校验 frontmatter、ISO 日期、标题/别名唯一性与 `[[双向链接]]` |
 | `vault.py build [--verify-hashes]` | 增量重建 `.vault-index.json` |
 | `vault.py manifest` | 刷新 `.vault-manifest.json` 三路合并基线 |
+| `vault.py sync` | 立即对账本地磁盘变更与 `.trash/` 并推进基线（与 Web `Sync` 按钮同语义） |
 | `vault.py new "标题" --folder 00-inbox --tags a,b` | 按规范 frontmatter 新建笔记并校验标题唯一 |
 | `vault.py archive <path> --to 10-notes` | 将收件箱笔记归档至目标目录 |
 | `vault.py rename <path> "新标题" [--rename-file]` | 改标题并全库原子更新 `[[双向链接]]` |
 | `vault.py attach /path/to/image.png` | 校验并存入图片至 `attachments/` |
 | `vault.py search "关键词" [--folder ...] [--tag ...]` | 中英文加权全文与元数据检索 |
-| `vault.py graph --center Architecture --depth 2 --limit 40` | 构建有界 k-hop 邻居图谱 |
+| `vault.py graph --center "笔记标题" --depth 2 --limit 40` | 构建有界 k-hop 邻居图谱 |
 | `vault.py trash list \| delete \| restore \| purge` | 管理 30 天回收站（`.trash/`） |
 | `vault.py conflicts` / `vault.py resolve <path> --strategy ...` | 查看或裁决未解决的三路合并冲突 |
 | `vault.py stats` / `vault.py bench --count 1000` | 输出库健康概览或运行规模基准测试 |
@@ -142,9 +143,9 @@ ai-notes/
 │   ├── web/           Apple HIG & Liquid Glass Web 视图
 │   ├── commit.sh      工程级提交流水线：校验 -> 冲突门禁 -> manifest -> git commit
 │   ├── export.sh      全量打包备份（含 Git 历史）+ 归档自检 + SHA-256 校验和
-│   └── tests/         32 项单元、三路合并、API、安全与 WCAG 对比度自动化测试
-├── ARCHITECTURE.md    同步语义、冲突矩阵与架构规范
-└── INDEX.md           总索引（含 [[双向链接]]）
+│   └── tests/         34 项单元、三路合并、批量操作、API、安全与 WCAG 对比度自动化测试
+├── ARCHITECTURE.md    系统架构文档：同步语义、冲突矩阵与规范（不计入用户笔记）
+└── INDEX.md           系统地图文档（不计入用户笔记）
 ```
 
 **规模实测**（`python3 .vault-tools/vault.py bench --count 1000`，Apple Silicon）：
@@ -166,7 +167,7 @@ Web 视图严格遵循 [`dickwu/apple-design-skill`](https://github.com/dickwu/a
 ## 测试与备份
 
 ```bash
-# 运行全部 32 项测试（解析、索引、三路合并、回收站、改名、附件、API、安全与 WCAG 审计）
+# 运行全部 34 项测试（解析、索引、三路合并、回收站、改名、批量操作、附件、API、安全与 WCAG 审计）
 python3 .vault-tools/tests/test_vault.py
 
 # 工程级提交流水线（严格校验 -> 冲突门禁 -> 刷新 manifest -> git commit）

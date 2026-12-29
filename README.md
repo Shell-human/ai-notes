@@ -42,7 +42,7 @@ English · [简体中文](README.zh-CN.md)
 | **4-State Three-Way Merge** | Tracks `active`, `trashed`, `purged`, and `absent` states across `base / vault / view` via `.vault-manifest.json`. Soft-delete vs. edit and permanent-purge vs. stale edit both surface explicit conflicts preserving both versions. |
 | **30-Day Recently Deleted** | Obsidian-native `.trash/` soft-delete store with 30-day retention, 1-click Undo banner, read-only preview, collision-safe restore, automatic expiration cleanup, and purge tombstones. |
 | **Safe Title Rename** | Atomically updates frontmatter `title` and rewrites every prose `[[Old]]`, `[[Old#Anchor]]`, and `[[Old|Alias]]` reference vault-wide while skipping code blocks and protecting concurrently edited referencing notes from silent overwrite. |
-| **Apple HIG Web View** | Adaptive three-pane split view (`>= 900px`) and floating 4-tab bar (`< 900px`), `⌘K` fuzzy command palette, `[[` & `#` editor autocomplete, unsaved-leave guard with `localStorage` draft recovery, bounded k-hop neighbor graph, and backlinks inspector. |
+| **Apple HIG Web View** | Adaptive three-pane split view (`>= 900px`) and floating 4-tab bar + `34pt` Large Title (`< 900px`), compact `Sync` pill visible in every view, multi-select batch Move & Trash with 1-click Undo, `⌘K` fuzzy command palette, `[[` & `#` autocomplete, literal source editors (`---` YAML-safe), unsaved-leave guard + draft recovery, and `760×420` proportional neighbor graph. |
 | **Image Attachments** | Paste, drag-and-drop, or pick PNG/JPEG/GIF/WebP images into `attachments/` with magic-byte verification (SVG rejected), 10 MiB limit, automatic `-2`/`-3` suffixing, and inline `![[image.png]]` rendering. |
 | **Scale & Validation** | Single-pass `stat (mtime_ns, size)` + SHA-256 incremental index, strict frontmatter/date/title/link validator, and `build-web` single-file offline HTML exporter. |
 
@@ -58,7 +58,7 @@ cd ai-notes
 python3 .vault-tools/vault.py serve --open
 ```
 
-Opens at `http://127.0.0.1:8765` (bound strictly to loopback with Origin CSRF checks and CSP headers).
+Opens at `http://127.0.0.1:8765/` (prints full clickable `http://<IP>:<port>/` addresses on startup, bound strictly to loopback by default with Origin CSRF checks and CSP headers).
 
 ### 2. Open directly in Obsidian
 
@@ -104,12 +104,13 @@ Every command supports `--json` for structured AI agent automation.
 | `vault.py validate [--strict]` | Check frontmatter, ISO dates, unique titles/aliases, and `[[wikilinks]]` |
 | `vault.py build [--verify-hashes]` | Incrementally refresh `.vault-index.json` |
 | `vault.py manifest` | Refresh `.vault-manifest.json` three-way merge base |
+| `vault.py sync` | Reconcile disk changes and `.trash/` against `.vault-manifest.json` (same as Web `Sync` pill) |
 | `vault.py new "Title" --folder 00-inbox --tags a,b` | Create a note with valid frontmatter and unique title check |
 | `vault.py archive <path> --to 10-notes` | Move an inbox note to a permanent folder |
 | `vault.py rename <path> "New Title" [--rename-file]` | Rename title and atomically update all `[[wikilinks]]` vault-wide |
 | `vault.py attach /path/to/image.png` | Validate and copy an image into `attachments/` |
 | `vault.py search "query" [--folder ...] [--tag ...]` | Ranked full-text + metadata search (Latin & CJK) |
-| `vault.py graph --center Architecture --depth 2 --limit 40` | Bounded k-hop neighbor graph |
+| `vault.py graph --center "Note Title" --depth 2 --limit 40` | Bounded k-hop neighbor graph |
 | `vault.py trash list \| delete \| restore \| purge` | Manage 30-day Recently Deleted notes (`.trash/`) |
 | `vault.py conflicts` / `vault.py resolve <path> --strategy ...` | Inspect or resolve active three-way merge conflicts |
 | `vault.py stats` / `vault.py bench --count 1000` | Vault health summary or synthetic scale benchmark |
@@ -142,9 +143,9 @@ ai-notes/
 │   ├── web/           Apple HIG & Liquid Glass web view
 │   ├── commit.sh      Pipeline: validate -> conflict gate -> manifest -> git commit
 │   ├── export.sh      Verified tar.gz backup (incl. Git history) + SHA-256 checksum
-│   └── tests/         32 unit, merge, API, security, and WCAG contrast audit tests
-├── ARCHITECTURE.md    Sync semantics, conflict matrix, and design specs
-└── INDEX.md           Root map with [[wikilinks]]
+│   └── tests/         34 unit, merge, API, security, and WCAG contrast audit tests
+├── ARCHITECTURE.md    System doc: sync semantics, conflict matrix, and design specs (excluded from user notes)
+└── INDEX.md           System doc: vault map (excluded from user notes)
 ```
 
 **Measured performance** (`python3 .vault-tools/vault.py bench --count 1000`, Apple Silicon):
@@ -166,7 +167,7 @@ The built-in web view follows Apple Human Interface Guidelines via [`dickwu/appl
 ## Testing & Backup
 
 ```bash
-# Run all 32 unit, three-way merge, trash, rename, API, security & WCAG audit tests
+# Run all 34 unit, three-way merge, trash, rename, batch, API, security & WCAG audit tests
 python3 .vault-tools/tests/test_vault.py
 
 # Engineering commit pipeline (validate -> conflict check -> manifest -> git commit)
