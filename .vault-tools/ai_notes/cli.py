@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from . import __version__
+from .attachments import save_image_attachment
 from .config import VaultConfig
 from .graph import build_neighbor_graph
 from .indexer import build_index
@@ -19,6 +20,7 @@ from .manager import (
     create_note,
     empty_trash,
     purge_trash_item,
+    rename_note_title,
     restore_from_trash,
     trash_note,
     vault_summary,
@@ -175,6 +177,41 @@ def _cmd_archive(args: argparse.Namespace, config: VaultConfig) -> int:
         _print_json(rec.to_dict())
     else:
         print(f"archived: {args.path} -> {rec.path}")
+    return 0
+
+
+def _cmd_rename(args: argparse.Namespace, config: VaultConfig) -> int:
+    res = rename_note_title(
+        config,
+        args.path,
+        new_title=args.new_title,
+        base_hash=getattr(args, "base_hash", None),
+        rename_file=bool(getattr(args, "rename_file", False)),
+    )
+    if args.json:
+        _print_json(res)
+        return 1 if res.get("status") == "conflict" else 0
+    if res.get("status") == "conflict":
+        print(f"CONFLICT {res['path']}: {res['conflict']['reason']}", file=sys.stderr)
+        return 1
+    updated = len(res.get("updated_references", []))
+    conflicted = len(res.get("conflicted_references", []))
+    print(
+        f"renamed: {res['old_title']!r} -> {res['new_title']!r} ({res['path']}), "
+        f"{updated} note(s) updated, {conflicted} conflict(s)"
+    )
+    return 0
+
+
+def _cmd_attach(args: argparse.Namespace, config: VaultConfig) -> int:
+    src = pathlib.Path(args.file).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Image file not found: {src}")
+    meta = save_image_attachment(config, filename=args.name or src.name, data=src.read_bytes())
+    if args.json:
+        _print_json(meta)
+    else:
+        print(f"attached: {meta['path']}  embed={meta['wikilink']}")
     return 0
 
 
@@ -388,6 +425,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_arch.add_argument("--to", default="10-notes", help="Destination folder (default: 10-notes)")
     p_arch.add_argument("--tags", default="", help="Additional comma-separated tags")
 
+    p_ren = sub.add_parser("rename", help="Rename note title and atomically update [[wikilinks]] vault-wide")
+    p_ren.add_argument("path", help="Vault-relative note path")
+    p_ren.add_argument("new_title", help="New unique note title")
+    p_ren.add_argument("--base-hash", help="Expected base hash for three-way conflict check")
+    p_ren.add_argument("--rename-file", action="store_true", help="Also rename the underlying .md filename")
+
+    p_att = sub.add_parser("attach", help="Validate and copy an image into attachments/")
+    p_att.add_argument("file", help="Path to local PNG/JPEG/GIF/WebP file")
+    p_att.add_argument("--name", help="Optional target filename inside attachments/")
+
     sub.add_parser("conflicts", help="List unresolved three-way merge conflicts")
 
     p_res = sub.add_parser("resolve", help="Resolve a three-way merge conflict")
@@ -443,6 +490,8 @@ def main(argv: list[str] | None = None) -> int:
         "stats": _cmd_stats,
         "new": _cmd_new,
         "archive": _cmd_archive,
+        "rename": _cmd_rename,
+        "attach": _cmd_attach,
         "conflicts": _cmd_conflicts,
         "resolve": _cmd_resolve,
         "trash": _cmd_trash,

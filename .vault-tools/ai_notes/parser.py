@@ -164,6 +164,70 @@ def strip_non_prose(body: str) -> str:
     return cleaned
 
 
+_PROTECTED_TOKEN_RE = re.compile(
+    r"(?m)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?\n[ \t]*\1[ \t]*$"
+    r"|<!--.*?-->"
+    r"|(`+)(?:(?!\2).)+?\2",
+    re.DOTALL,
+)
+
+
+def rewrite_wikilinks(text: str, old_title: str, new_title: str) -> tuple[str, int]:
+    """Rewrite [[old_title]], [[old_title#heading]], [[old_title|alias]], and
+    [[old_title#heading|alias]] to new_title while preserving frontmatter,
+    fenced code blocks, inline code, HTML comments, embeds (![[...]]), and escapes.
+
+    Returns (updated_text, replacement_count).
+    """
+    normalized = normalize_newlines(text)
+    old_clean = old_title.strip()
+    new_clean = new_title.strip()
+    if not old_clean or not new_clean or old_clean == new_clean:
+        return normalized, 0
+
+    fm_match = FRONTMATTER_RE.match(normalized)
+    prefix = normalized[: fm_match.end()] if fm_match else ""
+    body = normalized[fm_match.end() :] if fm_match else normalized
+
+    count = 0
+
+    def _replace_in_prose(segment: str) -> str:
+        nonlocal count
+
+        def _sub(m: re.Match[str]) -> str:
+            nonlocal count
+            is_embed = bool(m.group(1))
+            if is_embed:
+                return m.group(0)
+            target = m.group(2).strip()
+            if target != old_clean:
+                return m.group(0)
+            heading = m.group(3)
+            alias = m.group(4)
+            rebuilt = f"[[{new_clean}"
+            if heading is not None:
+                rebuilt += f"#{heading}"
+            if alias is not None:
+                rebuilt += f"|{alias}"
+            rebuilt += "]]"
+            count += 1
+            return rebuilt
+
+        return WIKILINK_RE.sub(_sub, segment)
+
+    out_parts: list[str] = []
+    pos = 0
+    for protected in _PROTECTED_TOKEN_RE.finditer(body):
+        if protected.start() > pos:
+            out_parts.append(_replace_in_prose(body[pos : protected.start()]))
+        out_parts.append(protected.group(0))
+        pos = protected.end()
+    if pos < len(body):
+        out_parts.append(_replace_in_prose(body[pos:]))
+
+    return prefix + "".join(out_parts), count
+
+
 def extract_wikilinks(body: str) -> tuple[list[WikiLink], list[str]]:
     """Extract note wikilinks and embedded assets (![[...]]) ignoring code blocks."""
     prose = strip_non_prose(body)

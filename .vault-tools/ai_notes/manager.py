@@ -12,14 +12,19 @@ from .indexer import IndexBuildResult, build_index
 from .merge import (
     apply_view_write,
     clear_conflict,
+    load_base_snapshot,
     load_conflicts,
     load_manifest,
+    record_conflict,
+    three_way_compare,
     update_manifest_entry,
 )
-from .models import MergeAction, MergeResult, NoteLifecycle, NoteRecord, TrashEntry
-from .parser import format_frontmatter, parse_frontmatter, parse_note_file
+from .models import MergeAction, MergeConflict, MergeResult, NoteLifecycle, NoteRecord, TrashEntry
+from .parser import format_frontmatter, parse_frontmatter, parse_note_file, rewrite_wikilinks
 from .storage import (
     hash_file,
+    hash_text,
+    iter_note_paths,
     normalize_newlines,
     resolve_note_path,
     write_text_atomic,
@@ -104,6 +109,256 @@ def create_note(
     update_manifest_entry(config, rec.path, title=rec.title, content=content)
     build_index(config, write=True)
     return rec
+
+
+def _propagate_title_links(
+    config: VaultConfig,
+    *,
+    exclude_path: str,
+    old_title: str,
+    new_title: str,
+    expected_hashes: dict[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Atomically rewrite [[old_title]] -> [[new_title]] across all other active notes.
+
+    Concurrency & conflict safety:
+    - Never silently overwrites a referencing note that already has an active conflict.
+    - When `expected_hashes` is supplied (e.g. syncing view / Muse Space), any referencing
+      note whose canonical disk hash differs from `expected_hashes[path]` is recorded as
+      an explicit MergeConflict (preserving vault on disk + rewritten proposal in view)
+      instead of being silently overwritten.
+    """
+    if old_title.strip() == new_title.strip():
+        return [], []
+
+    active_conflicts = load_conflicts(config)
+    planned: list[tuple[pathlib.Path, str, str, int]] = []
+    conflicted_refs: list[dict[str, Any]] = []
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    for note_path in iter_note_paths(config):
+        other_rel = note_path.relative_to(config.root).as_posix()
+        if other_rel == exclude_path:
+            continue
+        other_raw, other_hash, _ = hash_file(note_path)
+        rewritten, rep_count = rewrite_wikilinks(other_raw, old_title, new_title)
+        if rep_count == 0:
+            continue
+
+        expected = expected_hashes.get(other_rel) if expected_hashes is not None else None
+        has_concurrent_drift = expected is not None and expected != other_hash
+        if other_rel in active_conflicts or has_concurrent_drift:
+            conflict = MergeConflict(
+                path=other_rel,
+                reason=f"modified concurrently while renaming [[{old_title}]] to [[{new_title}]]",
+                base_hash=expected,
+                vault_hash=other_hash,
+                view_hash=hash_text(rewritten),
+                base_content=load_base_snapshot(config, other_rel),
+                vault_content=other_raw,
+                view_content=rewritten,
+                detected_at=now_iso,
+                base_state="active",
+                vault_state="active",
+                view_state="active",
+            )
+            record_conflict(config, conflict)
+            conflicted_refs.append({"path": other_rel, "replacements": rep_count, "conflict": conflict.to_dict()})
+            continue
+
+        planned.append((note_path, other_rel, rewritten, rep_count))
+
+    updated_refs: list[dict[str, Any]] = []
+    for note_path, other_rel, rewritten, rep_count in planned:
+        write_text_atomic(note_path, rewritten)
+        rec, _ = parse_note_file(config, note_path)
+        update_manifest_entry(config, other_rel, title=rec.title, content=rewritten)
+        updated_refs.append({"path": other_rel, "title": rec.title, "replacements": rep_count})
+
+    if updated_refs:
+        build_index(config, write=True)
+
+    return updated_refs, conflicted_refs
+
+
+def save_note_with_links(
+    config: VaultConfig,
+    rel_path: str,
+    *,
+    content: str,
+    base_hash: str | None,
+    touch_updated: bool = True,
+    expected_hashes: dict[str, str] | None = None,
+) -> tuple[MergeResult, dict[str, Any]]:
+    """Save edits with three-way merge and auto-propagate [[wikilinks]] if title changed."""
+    target = resolve_note_path(config, rel_path, allow_missing=True)
+    rel_posix = target.relative_to(config.root).as_posix()
+    old_title: str | None = None
+    if target.is_file():
+        old_raw, _, _ = hash_file(target)
+        old_fm, _ = parse_frontmatter(old_raw)
+        old_title = old_fm.title or target.stem
+
+    new_fm, _ = parse_frontmatter(normalize_newlines(content))
+    new_title = (new_fm.title or target.stem).strip()
+
+    if old_title and new_title and old_title != new_title:
+        idx = build_index(config, write=False)
+        for existing in idx.notes:
+            if existing.path != rel_posix and existing.title.casefold() == new_title.casefold():
+                raise ValueError(f"A note titled {existing.title!r} already exists at {existing.path}")
+
+    res = save_note(
+        config,
+        rel_posix,
+        content=content,
+        base_hash=base_hash,
+        touch_updated=touch_updated,
+    )
+
+    link_info: dict[str, Any] = {
+        "renamed": False,
+        "old_title": old_title,
+        "new_title": new_title,
+        "updated_references": [],
+        "conflicted_references": [],
+    }
+    if res.action == MergeAction.TAKE_VIEW and old_title and new_title and old_title != new_title:
+        updated_refs, conflicted_refs = _propagate_title_links(
+            config,
+            exclude_path=rel_posix,
+            old_title=old_title,
+            new_title=new_title,
+            expected_hashes=expected_hashes,
+        )
+        link_info.update(
+            {
+                "renamed": True,
+                "updated_references": updated_refs,
+                "conflicted_references": conflicted_refs,
+            }
+        )
+    return res, link_info
+
+
+def rename_note_title(
+    config: VaultConfig,
+    rel_path: str,
+    *,
+    new_title: str,
+    base_hash: str | None = None,
+    rename_file: bool = False,
+    expected_hashes: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Rename a note's canonical title and atomically update all [[old_title]] links vault-wide."""
+    clean_new = new_title.strip()
+    if not clean_new:
+        raise ValueError("New title cannot be empty.")
+
+    source = resolve_note_path(config, rel_path, allow_missing=False)
+    rel_posix = source.relative_to(config.root).as_posix()
+    raw, current_hash, _ = hash_file(source)
+    fm, body = parse_frontmatter(raw)
+    old_title = fm.title or source.stem
+
+    if old_title == clean_new:
+        return {
+            "status": "unchanged",
+            "path": rel_posix,
+            "old_title": old_title,
+            "new_title": clean_new,
+            "updated_references": [],
+            "conflicted_references": [],
+        }
+
+    idx = build_index(config, write=False)
+    for existing in idx.notes:
+        if existing.path != rel_posix and existing.title.casefold() == clean_new.casefold():
+            raise ValueError(f"A note titled {existing.title!r} already exists at {existing.path}")
+
+    # Build proposed target content (update frontmatter title + updated + any self-links)
+    new_fm = format_frontmatter(
+        title=clean_new,
+        tags=fm.tags,
+        aliases=fm.aliases,
+        created=fm.created or today_iso(),
+        updated=today_iso(),
+        extra=fm.extra,
+    )
+    rewritten_body, _ = rewrite_wikilinks(body, old_title, clean_new)
+    proposed_content = f"{new_fm}{rewritten_body}"
+
+    # Three-way conflict check on the renamed note itself
+    if base_hash is not None and base_hash != current_hash:
+        cmp_res = three_way_compare(
+            path=rel_posix,
+            base_hash=base_hash,
+            vault_hash=current_hash,
+            view_hash=hash_text(proposed_content),
+            base_content=load_base_snapshot(config, rel_posix),
+            vault_content=raw,
+            view_content=proposed_content,
+            base_state=NoteLifecycle.ACTIVE,
+            vault_state=NoteLifecycle.ACTIVE,
+            view_state=NoteLifecycle.ACTIVE,
+        )
+        if cmp_res.conflict is not None:
+            record_conflict(config, cmp_res.conflict)
+            return {
+                "status": "conflict",
+                "path": rel_posix,
+                "old_title": old_title,
+                "new_title": clean_new,
+                "conflict": cmp_res.conflict.to_dict(),
+                "updated_references": [],
+                "conflicted_references": [],
+            }
+
+    dest = source
+    dest_rel = rel_posix
+    if rename_file:
+        parent = pathlib.PurePosixPath(rel_posix).parent.as_posix()
+        stem = slugify_filename(clean_new)
+        cand_rel = f"{parent}/{stem}.md" if parent not in ("", ".") else f"{stem}.md"
+        cand = resolve_note_path(config, cand_rel, allow_missing=True)
+        if cand != source:
+            suffix = 2
+            while cand.exists():
+                cand_rel = f"{parent}/{stem}-{suffix}.md" if parent not in ("", ".") else f"{stem}-{suffix}.md"
+                cand = resolve_note_path(config, cand_rel, allow_missing=True)
+                suffix += 1
+            dest = cand
+            dest_rel = cand_rel
+
+    write_text_atomic(dest, proposed_content)
+    if dest != source:
+        source.unlink()
+        update_manifest_entry(config, rel_posix, content=None)
+        clear_conflict(config, rel_posix)
+
+    rec, _ = parse_note_file(config, dest)
+    update_manifest_entry(config, dest_rel, title=rec.title, content=proposed_content)
+    clear_conflict(config, dest_rel)
+
+    updated_refs, conflicted_refs = _propagate_title_links(
+        config,
+        exclude_path=dest_rel,
+        old_title=old_title,
+        new_title=clean_new,
+        expected_hashes=expected_hashes,
+    )
+    build_index(config, write=True)
+
+    return {
+        "status": "renamed",
+        "path": dest_rel,
+        "previous_path": rel_posix,
+        "old_title": old_title,
+        "new_title": clean_new,
+        "hash": rec.hash,
+        "updated_references": updated_refs,
+        "conflicted_references": conflicted_refs,
+    }
 
 
 def save_note(

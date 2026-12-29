@@ -34,7 +34,7 @@ INDEX.md        总索引，[[双向链接]]
   - 严格双层材质分层：仅悬浮控制层（侧边栏、顶部工具栏、窄屏标签栏）使用 Liquid Glass，正文、列表、卡片与弹窗均使用语义不透明表面。
   - 自适应响应式布局：窄屏（`< 900px`）底部悬浮标签栏 + 分组列表，宽屏（`>= 900px`）三栏分屏工作区。
   - 浅色与深色模式全部文本对比度通过 WCAG ≥ 4.5:1 自动化校验；跟随系统外观与无障碍偏好（减弱动态效果、降低透明度、增强对比度）。
-  - 支持全文检索、有界 k-hop 邻居图谱、反向链接检查器、收件箱归档以及可视化冲突解决面板。
+  - 支持全文检索、`⌘K` 模糊命令面板、编辑态 `[[` 标题与 `#` 标签自动补全、未保存离开保护与 `localStorage` 草稿恢复、改标题全库自动更新双向链接、图片粘贴/拖拽至 `attachments/`、有界 k-hop 邻居图谱、反向链接检查器、收件箱归档、30 天回收站及可视化冲突解决面板。
 
 ## 快速开始
 
@@ -49,6 +49,8 @@ python3 .vault-tools/vault.py build-web --out dist/index.html
 python3 .vault-tools/vault.py validate --strict
 python3 .vault-tools/vault.py new "系统设计笔记" --folder 00-inbox --tags architecture
 python3 .vault-tools/vault.py archive 00-inbox/系统设计笔记.md --to 10-notes
+python3 .vault-tools/vault.py rename 10-notes/系统设计笔记.md "分布式系统设计"
+python3 .vault-tools/vault.py attach /path/to/diagram.png
 python3 .vault-tools/vault.py search "three-way merge"
 python3 .vault-tools/vault.py graph --center Architecture --depth 2 --limit 40
 python3 .vault-tools/vault.py stats

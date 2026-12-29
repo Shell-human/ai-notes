@@ -20,6 +20,8 @@ Concise + efficient + built to run for years. Vault files are canonical; any UI 
   - `indexer.py`: single-pass `stat (mtime_ns, size)` + SHA-256 incremental index with backlinks, tag inverted index, folder counts, broken links, and orphan detection
   - `validator.py`: structured diagnostics for missing frontmatter/fields, invalid ISO dates, exact & case-colliding duplicate titles, duplicate aliases, self-links, broken wikilinks, and folder shard thresholds
   - `merge.py` & `trash.py`: deterministic 4-state three-way merge engine (`base / vault / view` across `active`, `trashed`, `purged`, `absent`), Obsidian-compatible `.trash/` soft-delete storage (30-day retention + `.trash/.trash-index.json` + purge tombstones), manifest base tracking (`.vault-manifest.json`), and explicit conflict persistence (`.vault-state/conflicts.json`)
+  - `attachments.py`: validated image attachment storage in `attachments/` (PNG/JPEG/GIF/WebP verified by magic bytes, 10 MiB limit, SVG rejected, auto-suffixed filenames, atomic binary writes)
+  - `manager.py`: high-level note workflows including atomic title rename with vault-wide `[[wikilink]]` propagation (preserving anchors `#heading`, aliases `|alias`, code blocks, comments, and concurrency safety)
   - `search.py` & `graph.py`: CJK-aware field-weighted full-text search and bounded k-hop neighbor subgraph builder with configurable node cap
   - `server.py`: local `ThreadingHTTPServer` bound to `127.0.0.1` with CSRF Origin verification, strict CSP headers, REST API, and single-file static HTML snapshot export (`build-web`)
 - **Web View** (`.vault-tools/web/`): Apple Human Interface Guidelines & Liquid Glass interface built with zero external runtime dependencies:
@@ -46,6 +48,22 @@ Each note carries a lifecycle state (`active` | `trashed` | `purged` | `absent`)
 - `.trash/` is excluded from normal note indexing, full-text search, neighbor graph, and validation so deleted notes never pollute active views
 - Expired items (`now >= expires_at`) are automatically purged on access/maintenance, recording a tombstone (`reason: "expired"`) pruned after 90 days
 - Restore checks both path and title collisions so restoring an older note never overwrites an existing active note
+
+### Title rename & concurrent link-update semantics (mirrored by Muse Space)
+
+Because note titles are unique link targets (`[[Title]]`), renaming a note updates both the target note's frontmatter `title` and every prose reference across the vault (`[[Old]]`, `[[Old#Heading]]`, `[[Old|Alias]]`, `[[Old#Heading|Alias]]`), while strictly skipping frontmatter, fenced code blocks, inline code, HTML comments, embeds (`![[...]]`), and escaped brackets.
+
+Concurrency rules when renaming in Vault or syncing a rename from Muse Space:
+
+- **Target note concurrency**: rename carries the caller's `base_hash`. If the target file changed on disk since `base_hash`, the rename returns HTTP `409 Conflict` immediately and touches **zero files** (target and referencing notes remain untouched until resolved).
+- **Clean referencing notes**: every referencing note without an active conflict (and matching `expected_hashes[path]` when supplied by a syncing view/Space) is rewritten in memory first and committed atomically via `write_text_atomic`, advancing `.vault-manifest.json` and rebuilding `.vault-index.json`.
+- **Concurrently edited referencing notes**: if a referencing note `R` already has an unresolved conflict in `.vault-state/conflicts.json`, OR if its disk hash drifted from the syncing client's `expected_hashes[R]`, `R` is **never silently overwritten**. The canonical disk version of `R` stays intact and an explicit `MergeConflict` is recorded containing `vault_content` (disk) and `view_content` (link-rewritten proposal) for manual resolution.
+- **Title uniqueness**: renaming fails with HTTP `400` before touching any file if another active note already uses the new title (case-insensitive check).
+
+### Image attachments (`attachments/`)
+
+- Paste, drag-and-drop, or file-picker uploads write validated binary images into `attachments/` (matching `.obsidian/app.json`'s `attachmentFolderPath`) and insert Obsidian embeds `![[<filename>]]`.
+- Allowed formats: PNG, JPEG, GIF, WebP — verified by both MIME/extension and file magic bytes (SVG rejected to prevent stored XSS); maximum size 10 MiB; colliding filenames receive automatic numeric suffixes (`-2`, `-3`, ...).
 
 Design lesson: preventing overwrite is not enough. A sync that neither writes back nor merges lets divergence exist silently, and hard-deleting without a reversible trash or purge tombstones makes accidental deletion painful and post-purge offline edits ambiguous. Four-state three-way merge + `.trash/` solves both.
 

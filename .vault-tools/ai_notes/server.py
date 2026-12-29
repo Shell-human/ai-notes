@@ -12,6 +12,12 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from .attachments import (
+    export_attachments_data_urls,
+    load_attachment_bytes,
+    save_image_attachment,
+    save_image_base64,
+)
 from .config import VaultConfig
 from .graph import build_neighbor_graph
 from .indexer import build_index
@@ -21,8 +27,9 @@ from .manager import (
     delete_note,
     empty_trash,
     purge_trash_item,
+    rename_note_title,
     restore_from_trash,
-    save_note,
+    save_note_with_links,
     trash_note,
     vault_summary,
 )
@@ -36,7 +43,7 @@ from .validator import validate_vault
 
 
 WEB_DIR = pathlib.Path(__file__).resolve().parent.parent / "web"
-MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB
+MAX_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB (accommodates base64 for 10 MiB images)
 
 
 def _build_note_detail(config: VaultConfig, rel_path: str) -> dict[str, Any]:
@@ -133,6 +140,7 @@ def build_static_snapshot(config: VaultConfig) -> dict[str, Any]:
         "contents": notes_content,
         "trash": trash_listing,
         "trash_contents": trash_contents,
+        "attachments": export_attachments_data_urls(config),
     }
 
 
@@ -379,6 +387,16 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(_build_trash_detail(cfg, trash_id))
                 return
 
+            if path.startswith("/attachments/"):
+                filename = urllib.parse.unquote(path[len("/attachments/") :])
+                data, mime = load_attachment_bytes(cfg, filename)
+                self.send_response(HTTPStatus.OK)
+                self._send_common_headers(mime, len(data))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
             if path.startswith("/api/"):
                 self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown API endpoint: {path}", code="NOT_FOUND")
                 return
@@ -403,8 +421,35 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
         cfg = self.server.config
 
         try:
+            content_type_hdr = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if path == "/api/attachments" and content_type_hdr.startswith("image/"):
+                raw_len = int(self.headers.get("Content-Length", "0"))
+                if raw_len <= 0 or raw_len > cfg.max_attachment_bytes:
+                    raise ValueError(
+                        f"Image exceeds maximum allowed size of {cfg.max_attachment_bytes / (1024 * 1024):.1f} MB."
+                    )
+                raw_bytes = self.rfile.read(raw_len)
+                fname = urllib.parse.unquote(self.headers.get("X-Filename", "pasted-image.png"))
+                with self.server.write_lock:
+                    meta = save_image_attachment(cfg, filename=fname, data=raw_bytes, declared_mime=content_type_hdr)
+                self._send_json(meta, status=HTTPStatus.CREATED)
+                return
+
             body = self._read_json_body()
             with self.server.write_lock:
+                if path == "/api/attachments":
+                    data_b64 = body.get("data_base64")
+                    if not isinstance(data_b64, str) or not data_b64.strip():
+                        raise ValueError("'data_base64' string is required")
+                    meta = save_image_base64(
+                        cfg,
+                        filename=str(body.get("filename", "pasted-image.png")),
+                        data_base64=data_b64,
+                        declared_mime=body.get("content_type"),
+                    )
+                    self._send_json(meta, status=HTTPStatus.CREATED)
+                    return
+
                 if path == "/api/notes":
                     rec = create_note(
                         cfg,
@@ -445,6 +490,27 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     add_tags = list(body.get("tags", ())) if isinstance(body.get("tags"), list) else []
                     rec = archive_note(cfg, rel_path, target_folder=target_folder, add_tags=add_tags)
                     self._send_json(_build_note_detail(cfg, rec.path))
+                    return
+
+                if path.startswith("/api/notes/") and path.endswith("/rename"):
+                    rel_path = urllib.parse.unquote(path[len("/api/notes/") : -len("/rename")])
+                    new_title = str(body.get("new_title", ""))
+                    base_hash = body.get("base_hash")
+                    rename_file = bool(body.get("rename_file", False))
+                    expected_hashes = body.get("expected_hashes") if isinstance(body.get("expected_hashes"), dict) else None
+                    res = rename_note_title(
+                        cfg,
+                        rel_path,
+                        new_title=new_title,
+                        base_hash=str(base_hash) if base_hash is not None else None,
+                        rename_file=rename_file,
+                        expected_hashes=expected_hashes,
+                    )
+                    if res.get("status") == "conflict":
+                        self._send_json(res, status=HTTPStatus.CONFLICT)
+                        return
+                    res["detail"] = _build_note_detail(cfg, res["path"])
+                    self._send_json(res)
                     return
 
                 if path.startswith("/api/notes/") and path.endswith("/resolve"):
@@ -489,14 +555,16 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                 raise ValueError("'content' string is required")
             base_hash = body.get("base_hash")
             touch_updated = bool(body.get("touch_updated", True))
+            expected_hashes = body.get("expected_hashes") if isinstance(body.get("expected_hashes"), dict) else None
 
             with self.server.write_lock:
-                res = save_note(
+                res, link_info = save_note_with_links(
                     cfg,
                     rel_path,
                     content=content,
                     base_hash=str(base_hash) if base_hash is not None else None,
                     touch_updated=touch_updated,
+                    expected_hashes=expected_hashes,
                 )
                 if res.action == MergeAction.CONFLICT and res.conflict is not None:
                     self._send_json(
@@ -510,7 +578,14 @@ class VaultRequestHandler(BaseHTTPRequestHandler):
                     return
 
                 detail = _build_note_detail(cfg, rel_path)
-                self._send_json({"status": res.action.value, "result": res.to_dict(), "detail": detail})
+                self._send_json(
+                    {
+                        "status": res.action.value,
+                        "result": res.to_dict(),
+                        "link_updates": link_info,
+                        "detail": detail,
+                    }
+                )
         except PathSafetyError as exc:
             self._send_error_json(HTTPStatus.FORBIDDEN, str(exc), code="PATH_FORBIDDEN")
         except FileNotFoundError as exc:

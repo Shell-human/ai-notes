@@ -150,6 +150,13 @@ class TestAppleDesignAudit(unittest.TestCase):
         for tag in glass_elements:
             self.assertIn(tag, ("aside", "header", "nav"), f"Liquid Glass misplaced on <{tag}> content element")
 
+        # Anti-data-loss guard and command palette presence
+        self.assertIn("beforeunload", js)
+        self.assertIn("localStorage", js)
+        self.assertIn("sheet-unsaved", html)
+        self.assertIn("sheet-palette", html)
+        self.assertIn("sheet-rename", html)
+
 
 if __name__ == "__main__":
     unittest.main()

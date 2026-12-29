@@ -47,6 +47,25 @@ def hash_file(path: pathlib.Path) -> tuple[str, str, bool]:
     return normalized, hash_bytes(normalized.encode("utf-8")), had_error
 
 
+def write_bytes_atomic(path: pathlib.Path, data: bytes) -> None:
+    """Write raw binary bytes atomically via temp file + fsync + os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = pathlib.Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def write_text_atomic(path: pathlib.Path, content: str) -> None:
     """Write UTF-8 text atomically via temp file + fsync + os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)

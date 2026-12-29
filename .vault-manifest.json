@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
-  "generated_at": "2026-12-29T14:41:09Z",
+  "generated_at": "2026-12-29T15:01:11Z",
   "count": 2,
   "notes": {
     "ARCHITECTURE.md": {
       "title": "Architecture",
-      "hash": "a03ce060e4cca032"
+      "hash": "2e54a0bd5de3217e"
     },
     "INDEX.md": {
       "title": "Index",

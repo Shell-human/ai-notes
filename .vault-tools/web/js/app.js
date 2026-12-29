@@ -1,6 +1,6 @@
 /**
  * AI Notes — Apple HIG / Liquid Glass Web Application
- * Supports both live local server mode (full read/write + 3-way merge sync)
+ * Supports both live local server mode (full read/write + 4-state 3-way merge sync)
  * and standalone static snapshot export mode (window.__AI_NOTES_SNAPSHOT__).
  */
 
@@ -14,15 +14,23 @@ const ICONS = {
   projects: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>',
   people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 19.5c1.2-3.2 4-4.5 7-4.5s5.8 1.3 7 4.5"/></svg>',
   system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>',
+  graph: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="2.75"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="7" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18.5" cy="17.5" r="2"/><path d="M9.8 10.2 6.6 7.5M14.3 10.5 17.3 8.3M9.9 13.9 7.4 16.5M14.2 13.8 17 16.1"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6.2v5.3c0 4.6 3.2 8.8 7.5 9.8 4.3-1 7.5-5.2 7.5-9.8V6.2L12 3z"/><path d="m9 12 2 2 4-4"/></svg>',
   check: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>',
   alert: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.2 17.5 16H2.5L10 3.2z"/><path d="M10 8v3.5M10 14h.01"/></svg>',
   link: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 11.5 11.5 8.5"/><path d="M7.5 14.5 6 16a2.8 2.8 0 0 1-4-4l1.5-1.5M12.5 5.5 14 4a2.8 2.8 0 1 1 4 4l-1.5 1.5"/></svg>',
   clock: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l2.5 1.5"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/></svg>',
+  plus: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>',
+  edit: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.5 16.5 6.5 7 16H4v-3l9.5-9.5z"/></svg>',
+  image: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><circle cx="7.5" cy="8.5" r="1.2"/><path d="m4.5 14 3.5-3.5 2.5 2.5 2-2 3 3"/></svg>',
 };
 
 const STATIC_SNAPSHOT = typeof window !== 'undefined' ? window.__AI_NOTES_SNAPSHOT__ || null : null;
 const IS_STATIC = Boolean(STATIC_SNAPSHOT);
+const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const DRAFT_KEY_PREFIX = 'ai-notes:draft:';
 
 const state = {
   view: 'notes',            // 'notes' | 'graph' | 'vault' | 'trash'
@@ -34,10 +42,13 @@ const state = {
   inspectorOpen: false,
   vault: null,
   notes: [],
+  allNotesList: [],
   allNotesLookup: new Map(),
   selectedPath: null,
   detail: null,
   draftContent: '',
+  draftSaveTimer: null,
+  pendingUnsavedAction: null,
   graphDepth: 2,
   graphLimit: 40,
   graphCenter: null,
@@ -45,9 +56,23 @@ const state = {
   validation: null,
   trash: null,
   activeTrashPreview: null,
-  pendingPurge: null,       // { mode: 'single', item } | { mode: 'empty' }
+  pendingPurge: null,
   activeConflict: null,
   statusTimer: null,
+  autocomplete: {
+    open: false,
+    mode: null,             // 'wikilink' | 'tag'
+    startIndex: 0,
+    query: '',
+    items: [],
+    activeIndex: 0,
+  },
+  palette: {
+    open: false,
+    query: '',
+    items: [],
+    activeIndex: 0,
+  },
 };
 
 const el = (id) => document.getElementById(id);
@@ -66,6 +91,102 @@ function folderLabel(key) {
   const match = (state.vault?.folders || []).find((f) => f.key === key);
   return match ? match.label : key || 'System';
 }
+
+/* ---------- Unsaved Guard & LocalStorage Draft Persistence ---------- */
+
+function isEditorDirty() {
+  return (
+    !IS_STATIC &&
+    state.mode === 'edit' &&
+    Boolean(state.detail) &&
+    state.draftContent !== state.detail.raw
+  );
+}
+
+function draftKey(relPath) {
+  return `${DRAFT_KEY_PREFIX}${relPath}`;
+}
+
+function saveLocalDraft(relPath, content, baseHash) {
+  if (IS_STATIC || !relPath) return;
+  try {
+    localStorage.setItem(
+      draftKey(relPath),
+      JSON.stringify({
+        content,
+        baseHash,
+        savedAt: new Date().toISOString(),
+      })
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions gracefully
+  }
+}
+
+function loadLocalDraft(relPath) {
+  if (IS_STATIC || !relPath) return null;
+  try {
+    const raw = localStorage.getItem(draftKey(relPath));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.content === 'string') return parsed;
+  } catch {
+    // Ignore corrupt draft payload
+  }
+  return null;
+}
+
+function clearLocalDraft(relPath) {
+  if (!relPath) return;
+  try {
+    localStorage.removeItem(draftKey(relPath));
+  } catch {
+    // Ignore
+  }
+}
+
+function scheduleDraftSave() {
+  if (!state.detail || IS_STATIC) return;
+  const relPath = state.detail.note.path;
+  const baseHash = state.detail.hash;
+  clearTimeout(state.draftSaveTimer);
+  state.draftSaveTimer = setTimeout(() => {
+    if (state.draftContent === state.detail?.raw) {
+      clearLocalDraft(relPath);
+    } else {
+      saveLocalDraft(relPath, state.draftContent, baseHash);
+    }
+  }, 220);
+}
+
+function updateDirtyIndicator() {
+  const pill = el('editor-dirty-pill');
+  if (!pill) return;
+  pill.hidden = !isEditorDirty();
+}
+
+function guardUnsaved(nextAction) {
+  if (!isEditorDirty()) {
+    nextAction();
+    return;
+  }
+  state.pendingUnsavedAction = nextAction;
+  const title = state.detail?.note?.title || 'this note';
+  el('unsaved-desc').textContent = `Your edits to "${title}" haven't been saved yet.`;
+  openSheet('sheet-unsaved');
+}
+
+function formatDraftTime(isoString) {
+  if (!isoString) return '';
+  try {
+    const d = new Date(isoString);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+/* ---------- Status Banner ---------- */
 
 function showStatus(message, tone = 'ok', action = null) {
   const banner = el('status-banner');
@@ -95,6 +216,37 @@ function showStatus(message, tone = 'ok', action = null) {
   state.statusTimer = setTimeout(() => {
     banner.hidden = true;
   }, action ? 8000 : 5500);
+}
+
+/* ---------- Fuzzy Matching Helper ---------- */
+
+function fuzzyScore(query, text) {
+  const q = query.trim().toLowerCase();
+  const t = String(text || '').toLowerCase();
+  if (!q) return 1;
+  if (t === q) return 100;
+  if (t.startsWith(q)) return 85;
+  const idx = t.indexOf(q);
+  if (idx >= 0) return 65 - Math.min(idx, 30);
+
+  // Ordered subsequence match
+  let qi = 0;
+  let consecutive = 0;
+  let bonus = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti += 1) {
+    if (t[ti] === q[qi]) {
+      qi += 1;
+      consecutive += 1;
+      bonus += consecutive > 1 ? 3 : 1;
+      if (ti === 0 || /[\s\-_/#]/.test(t[ti - 1])) bonus += 4;
+    } else {
+      consecutive = 0;
+    }
+  }
+  if (qi === q.length) {
+    return 20 + Math.min(bonus, 35);
+  }
+  return 0;
 }
 
 /* ---------- Data Client (Live API + Static Snapshot Fallback) ---------- */
@@ -222,6 +374,7 @@ async function fetchAllNotesLookup() {
   const list = IS_STATIC
     ? STATIC_SNAPSHOT.notes || []
     : (await apiFetch('/api/notes')).data.notes || [];
+  state.allNotesList = list;
   const map = new Map();
   for (const n of list) {
     map.set(n.title, n.path);
@@ -365,23 +518,24 @@ function renderSidebar() {
 
   foldersEl.querySelectorAll('[data-folder]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.view = 'notes';
-      state.folder = btn.dataset.folder;
-      state.tag = null;
-      state.mode = 'read';
-      el('app-root').dataset.mobileDetail = 'false';
-      refreshView();
+      const targetFolder = btn.dataset.folder;
+      guardUnsaved(() => {
+        state.view = 'notes';
+        state.folder = targetFolder;
+        state.tag = null;
+        state.mode = 'read';
+        el('app-root').dataset.mobileDetail = 'false';
+        refreshView();
+      });
     });
   });
 
-  // Explore active state
   document.querySelectorAll('#sidebar [data-nav]').forEach((btn) => {
     const active = state.view === btn.dataset.nav;
     if (active) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
 
-  // Tags
   const tagsEl = el('sidebar-tags');
   const tags = v.tags || [];
   if (!tags.length) {
@@ -396,16 +550,18 @@ function renderSidebar() {
     tagsEl.querySelectorAll('[data-tag]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextTag = btn.dataset.tag;
-        state.view = 'notes';
-        state.folder = '__all__';
-        state.tag = state.tag === nextTag ? null : nextTag;
-        el('app-root').dataset.mobileDetail = 'false';
-        refreshView();
+        guardUnsaved(() => {
+          state.view = 'notes';
+          state.folder = '__all__';
+          state.tag = state.tag === nextTag ? null : nextTag;
+          state.mode = 'read';
+          el('app-root').dataset.mobileDetail = 'false';
+          refreshView();
+        });
       });
     });
   }
 
-  // Tab bar sync (compact widths)
   document.querySelectorAll('#tabbar .tab').forEach((tab) => {
     const t = tab.dataset.tab;
     const isCurrent =
@@ -460,7 +616,7 @@ function renderNoteList() {
         ${actionBtn}
       </div>
     `;
-    el('btn-empty-create')?.addEventListener('click', () => openNewNoteSheet());
+    el('btn-empty-create')?.addEventListener('click', () => guardUnsaved(() => openNewNoteSheet()));
     return;
   }
 
@@ -484,10 +640,10 @@ function renderNoteList() {
             >
               <div class="note-row-top">
                 <span class="note-row-title">${escapeHtml(n.title)}</span>
-                ${conflictTag}
               </div>
               ${n.excerpt ? `<span class="note-row-excerpt">${escapeHtml(n.excerpt)}</span>` : ''}
               <div class="note-row-meta">
+                ${conflictTag}
                 <span>${escapeHtml(folderLabel(n.folder))}</span>
                 ${dateLabel ? `<span>· ${escapeHtml(dateLabel)}</span>` : ''}
                 ${tagsPreview ? `<span>· ${tagsPreview}</span>` : ''}
@@ -500,7 +656,11 @@ function renderNoteList() {
   `;
 
   listEl.querySelectorAll('[data-path]').forEach((row) => {
-    row.addEventListener('click', () => openNote(row.dataset.path, true));
+    row.addEventListener('click', () => {
+      const targetPath = row.dataset.path;
+      if (targetPath === state.selectedPath && state.mode === 'edit') return;
+      guardUnsaved(() => openNote(targetPath, true));
+    });
   });
 }
 
@@ -510,7 +670,6 @@ function updateDetailToolbar() {
   const editing = hasNote && state.mode === 'edit' && !IS_STATIC;
   const hasConflict = hasNote && Boolean(state.detail?.conflict);
 
-  // Hide Read/Edit segmented toggle during Edit mode (Cancel + Save Changes already govern exit)
   el('detail-mode-wrap').hidden = !hasNote || IS_STATIC || editing;
   el('btn-toggle-inspector').hidden = !hasNote;
   el('btn-toggle-inspector').setAttribute('aria-pressed', String(state.inspectorOpen));
@@ -520,8 +679,6 @@ function updateDetailToolbar() {
 
   el('btn-cancel-edit').hidden = !editing;
   el('btn-save-note').hidden = !editing;
-  // Keep <= 1 prominent CTA per screen: hide toolbar New Note in Edit, Vault Health, and Trash;
-  // demote New Note to tinted when a note's Conflict Resolution callout holds the primary focus.
   const newBtn = el('btn-new-note');
   newBtn.hidden = editing || IS_STATIC || state.view === 'vault' || state.view === 'trash';
   newBtn.classList.toggle('btn--prominent', !hasConflict);
@@ -599,17 +756,235 @@ function renderInspector() {
     btn.addEventListener('click', () => {
       const targetPath = btn.dataset.jumpPath;
       const targetTitle = btn.dataset.jumpLink;
-      if (targetPath) openNote(targetPath, true);
-      else if (targetTitle && !IS_STATIC) openNewNoteSheet({ title: targetTitle, folder: '10-notes' });
+      guardUnsaved(() => {
+        if (targetPath) openNote(targetPath, true);
+        else if (targetTitle && !IS_STATIC) openNewNoteSheet({ title: targetTitle, folder: '10-notes' });
+      });
     });
   });
 
   el('btn-open-note-graph')?.addEventListener('click', () => {
-    state.graphCenter = n.title;
-    state.view = 'graph';
-    refreshView();
+    guardUnsaved(() => {
+      state.graphCenter = n.title;
+      state.view = 'graph';
+      state.mode = 'read';
+      refreshView();
+    });
   });
 }
+
+/* ---------- Editor Autocomplete ([[wikilinks]] & #tags) ---------- */
+
+function closeAutocomplete() {
+  state.autocomplete.open = false;
+  state.autocomplete.items = [];
+  const pop = el('editor-autocomplete');
+  if (pop) {
+    pop.hidden = true;
+    pop.innerHTML = '';
+  }
+}
+
+function renderAutocompletePopover() {
+  const pop = el('editor-autocomplete');
+  if (!pop) return;
+  const ac = state.autocomplete;
+  if (!ac.open || !ac.items.length) {
+    pop.hidden = true;
+    pop.innerHTML = '';
+    return;
+  }
+
+  const headerLabel = ac.mode === 'wikilink' ? 'Link Note' : 'Insert Tag';
+  pop.innerHTML = `
+    <div class="autocomplete-header">${headerLabel}</div>
+    ${ac.items
+      .map((item, idx) => {
+        const selected = idx === ac.activeIndex;
+        return `
+          <button
+            type="button"
+            class="autocomplete-item"
+            role="option"
+            id="ac-opt-${idx}"
+            data-ac-index="${idx}"
+            aria-selected="${selected ? 'true' : 'false'}"
+          >
+            <span>${escapeHtml(item.label)}</span>
+            <span class="autocomplete-meta">${escapeHtml(item.meta)}</span>
+          </button>
+        `;
+      })
+      .join('')}
+  `;
+  pop.hidden = false;
+
+  pop.querySelectorAll('[data-ac-index]').forEach((btn) => {
+    btn.addEventListener('mousedown', (e) => {
+      // Prevent textarea blur before applying completion
+      e.preventDefault();
+      applyAutocompleteSelection(Number(btn.dataset.acIndex));
+    });
+  });
+}
+
+function updateAutocompleteFromCaret(textarea) {
+  const pos = textarea.selectionStart;
+  const textBefore = textarea.value.slice(0, pos);
+
+  // Check [[ wikilink trigger first
+  const wikiMatch = textBefore.match(/\[\[([^\[\]\n]*)$/);
+  if (wikiMatch) {
+    const query = wikiMatch[1];
+    const startIndex = pos - wikiMatch[0].length;
+    const candidates = state.allNotesList
+      .map((n) => ({
+        label: n.title,
+        insertValue: n.title,
+        meta: folderLabel(n.folder),
+        score: fuzzyScore(query, n.title),
+      }))
+      .filter((c) => !query || c.score > 0)
+      .sort((a, b) => b.score - a.score || a.label.localeCompare(b.label))
+      .slice(0, 8);
+
+    if (candidates.length) {
+      state.autocomplete = {
+        open: true,
+        mode: 'wikilink',
+        startIndex,
+        query,
+        items: candidates,
+        activeIndex: 0,
+      };
+      renderAutocompletePopover();
+      return;
+    }
+  }
+
+  // Check # tag trigger (start of line or preceded by whitespace, not inside [[ or markdown heading "# ")
+  const tagMatch = textBefore.match(/(?:^|\s)#([^\s#\[\]]*)$/);
+  if (tagMatch) {
+    const query = tagMatch[1];
+    const hashStart = pos - query.length - 1;
+    const tags = state.vault?.tags || [];
+    const candidates = tags
+      .map((t) => ({
+        label: `#${t.name}`,
+        insertValue: t.name,
+        meta: `${t.count} ${t.count === 1 ? 'note' : 'notes'}`,
+        score: fuzzyScore(query, t.name),
+      }))
+      .filter((c) => !query || c.score > 0)
+      .sort((a, b) => b.score - a.score || a.label.localeCompare(b.label))
+      .slice(0, 8);
+
+    if (candidates.length) {
+      state.autocomplete = {
+        open: true,
+        mode: 'tag',
+        startIndex: hashStart,
+        query,
+        items: candidates,
+        activeIndex: 0,
+      };
+      renderAutocompletePopover();
+      return;
+    }
+  }
+
+  closeAutocomplete();
+}
+
+function applyAutocompleteSelection(index) {
+  const textarea = el('note-editor-textarea');
+  const ac = state.autocomplete;
+  if (!textarea || !ac.open || !ac.items[index]) return;
+
+  const chosen = ac.items[index];
+  const caret = textarea.selectionStart;
+  const before = textarea.value.slice(0, ac.startIndex);
+  let after = textarea.value.slice(caret);
+  let inserted = '';
+
+  if (ac.mode === 'wikilink') {
+    if (after.startsWith(']]')) {
+      after = after.slice(2);
+    }
+    inserted = `[[${chosen.insertValue}]]`;
+  } else {
+    inserted = `#${chosen.insertValue}`;
+  }
+
+  textarea.value = before + inserted + after;
+  const nextCaret = before.length + inserted.length;
+  textarea.setSelectionRange(nextCaret, nextCaret);
+  state.draftContent = textarea.value;
+  updateDirtyIndicator();
+  scheduleDraftSave();
+  closeAutocomplete();
+  textarea.focus();
+}
+
+/* ---------- Image Upload (Paste / Drag-Drop / File Picker) ---------- */
+
+function insertTextAtCaret(textarea, snippet) {
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? textarea.value.length;
+  const before = textarea.value.slice(0, start);
+  const after = textarea.value.slice(end);
+  textarea.value = before + snippet + after;
+  const nextPos = before.length + snippet.length;
+  textarea.setSelectionRange(nextPos, nextPos);
+  state.draftContent = textarea.value;
+  updateDirtyIndicator();
+  scheduleDraftSave();
+  textarea.focus();
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Unable to read image file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadAndInsertImage(file, textarea) {
+  if (IS_STATIC || !file) return;
+  if (!ALLOWED_IMAGE_MIME.has(file.type)) {
+    showStatus('Only PNG, JPEG, GIF, and WebP images are supported.', 'error');
+    return;
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    showStatus('Image exceeds the 10 MB size limit.', 'error');
+    return;
+  }
+  try {
+    const dataUrl = await readFileAsDataUrl(file);
+    const filename = file.name || `pasted-image.${file.type.split('/')[1] || 'png'}`;
+    const res = await apiFetch('/api/attachments', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename,
+        content_type: file.type,
+        data_base64: dataUrl,
+      }),
+    });
+    if (!res.ok) {
+      showStatus(res.data.error || 'Unable to save image attachment', 'error');
+      return;
+    }
+    const embed = res.data.wikilink || `![[${res.data.filename}]]`;
+    insertTextAtCaret(textarea, embed);
+    showStatus(`Attached ${res.data.path}.`, 'ok');
+  } catch (err) {
+    showStatus(err.message || 'Unable to upload image', 'error');
+  }
+}
+
+/* ---------- Note Detail Reader / Editor ---------- */
 
 function renderNoteDetail() {
   const container = el('note-column');
@@ -664,24 +1039,131 @@ function renderNoteDetail() {
     `
     : '';
 
+  const storedDraft = !IS_STATIC ? loadLocalDraft(n.path) : null;
+  const hasRecoverableDraft =
+    state.mode === 'read' && storedDraft && storedDraft.content !== d.raw;
+  const draftCallout = hasRecoverableDraft
+    ? `
+      <div class="draft-recovery-callout" id="draft-recovery-callout">
+        <div>
+          <p class="t-headline">Unsaved Draft Available</p>
+          <p class="t-footnote t-secondary">Recovered local edits from this browser${storedDraft.savedAt ? ` (saved ${escapeHtml(formatDraftTime(storedDraft.savedAt))})` : ''}.</p>
+        </div>
+        <div class="callout-actions">
+          <button type="button" class="btn btn--tinted btn--compact" id="btn-restore-draft">Restore Draft</button>
+          <button type="button" class="btn btn--plain btn--compact" id="btn-discard-draft">Discard</button>
+        </div>
+      </div>
+    `
+    : '';
+
   if (state.mode === 'edit' && !IS_STATIC) {
     container.innerHTML = `
       ${conflictCallout}
       <div class="editor-shell">
-        <div class="note-meta-bar">
-          <span class="t-footnote t-secondary">${escapeHtml(n.path)}</span>
-          ${syncPill}
-          <span class="t-caption-1 t-secondary">Base: <code>${escapeHtml(d.hash.slice(0, 10))}</code></span>
+        <div class="editor-helper-bar">
+          <div class="note-meta-bar" style="margin-bottom:0">
+            <span class="t-footnote t-secondary">${escapeHtml(n.path)}</span>
+            ${syncPill}
+            <span class="status-pill status-pill--warn" id="editor-dirty-pill" ${isEditorDirty() ? '' : 'hidden'}>${ICONS.edit}Unsaved</span>
+          </div>
+          <button type="button" class="btn btn--tinted btn--compact" id="btn-insert-image">${ICONS.image}Insert Image</button>
         </div>
-        <label class="visually-hidden" for="note-editor-textarea">Markdown Source</label>
-        <textarea class="editor-textarea" id="note-editor-textarea" spellcheck="true">${escapeHtml(state.draftContent)}</textarea>
-        <p class="t-footnote t-secondary">Three-way merge protects this file: if it changes on disk while you edit, both versions are preserved for explicit resolution. Press ⌘S to save.</p>
+        <div class="editor-dropzone" id="editor-dropzone">
+          <label class="visually-hidden" for="note-editor-textarea">Markdown Source</label>
+          <textarea class="editor-textarea" id="note-editor-textarea" spellcheck="true" aria-autocomplete="list" aria-controls="editor-autocomplete">${escapeHtml(state.draftContent)}</textarea>
+        </div>
+        <div class="autocomplete-popover" id="editor-autocomplete" role="listbox" aria-label="Editor Suggestions" hidden></div>
+        <p class="t-footnote t-secondary">Type <code>[[</code> for note links or <code>#</code> for tags · Paste or drop PNG/JPEG/GIF/WebP images · Press ⌘S to save.</p>
       </div>
     `;
+
     const textarea = el('note-editor-textarea');
+    const dropzone = el('editor-dropzone');
+
     textarea.addEventListener('input', () => {
       state.draftContent = textarea.value;
+      updateDirtyIndicator();
+      scheduleDraftSave();
+      updateAutocompleteFromCaret(textarea);
     });
+
+    textarea.addEventListener('click', () => updateAutocompleteFromCaret(textarea));
+
+    textarea.addEventListener('keydown', (e) => {
+      if (state.autocomplete.open) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          state.autocomplete.activeIndex =
+            (state.autocomplete.activeIndex + 1) % state.autocomplete.items.length;
+          renderAutocompletePopover();
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          state.autocomplete.activeIndex =
+            (state.autocomplete.activeIndex - 1 + state.autocomplete.items.length) %
+            state.autocomplete.items.length;
+          renderAutocompletePopover();
+          return;
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          applyAutocompleteSelection(state.autocomplete.activeIndex);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeAutocomplete();
+          return;
+        }
+      }
+    });
+
+    // Paste image support
+    textarea.addEventListener('paste', (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            uploadAndInsertImage(file, textarea);
+            return;
+          }
+        }
+      }
+    });
+
+    // Drag-and-drop image support
+    dropzone.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+        e.preventDefault();
+        dropzone.classList.add('editor-dropzone--dragover');
+      }
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('editor-dropzone--dragover');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      dropzone.classList.remove('editor-dropzone--dragover');
+      const files = e.dataTransfer?.files;
+      if (!files || !files.length) return;
+      const imgFile = Array.from(files).find((f) => f.type.startsWith('image/'));
+      if (imgFile) {
+        e.preventDefault();
+        uploadAndInsertImage(imgFile, textarea);
+      }
+    });
+
+    el('btn-insert-image')?.addEventListener('click', () => {
+      el('image-upload-input').click();
+    });
+
     textarea.focus();
     el('btn-open-conflict')?.addEventListener('click', () => openConflictSheet(d.conflict));
     renderInspector();
@@ -698,7 +1180,8 @@ function renderNoteDetail() {
     new RegExp(`^\\s*#\\s+${n.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?:\\r?\\n|$)`),
     ''
   );
-  const renderedHtml = renderMarkdown(bodyWithoutDupH1, state.allNotesLookup);
+  const renderedHtml = renderMarkdown(bodyWithoutDupH1, state.allNotesLookup, STATIC_SNAPSHOT?.attachments || null);
+
   const backlinksSection = d.backlinks.length
     ? `
       <div class="note-footer-section">
@@ -724,6 +1207,7 @@ function renderNoteDetail() {
       <div class="note-footer-section">
         <div class="note-footer-actions">
           <button type="button" class="btn btn--tinted btn--compact" id="btn-footer-edit">Edit Note</button>
+          <button type="button" class="btn btn--tinted btn--compact" id="btn-footer-rename">Rename</button>
           ${n.folder === '00-inbox' ? '<button type="button" class="btn btn--tinted btn--compact" id="btn-footer-archive">Archive Note</button>' : ''}
           <button type="button" class="btn btn--tinted btn--compact" id="btn-footer-graph">Show in Graph</button>
           ${n.path !== 'INDEX.md' && n.path !== 'ARCHITECTURE.md' ? '<button type="button" class="btn btn--plain btn--compact" id="btn-footer-delete" style="color:var(--red-text)">Move to Trash</button>' : ''}
@@ -733,12 +1217,13 @@ function renderNoteDetail() {
 
   container.innerHTML = `
     ${conflictCallout}
+    ${draftCallout}
     <article>
       <header class="note-header">
         <div class="note-meta-bar">
           <span class="t-footnote t-secondary">${escapeHtml(folderLabel(n.folder))}</span>
           ${n.updated ? `<span class="t-footnote t-secondary">· Updated ${escapeHtml(n.updated)}</span>` : ''}
-          <span class="t-footnote t-secondary">· ${n.words} words</span>
+          <span class="t-footnote t-secondary">· ${n.words} ${n.words === 1 ? 'word' : 'words'}</span>
           ${syncPill}
         </div>
         <h1 class="t-large-title">${escapeHtml(n.title)}</h1>
@@ -775,8 +1260,22 @@ function renderNoteDetail() {
     btn.addEventListener('click', () => openNote(btn.dataset.backlinkPath, true));
   });
 
+  el('btn-restore-draft')?.addEventListener('click', () => {
+    if (!storedDraft) return;
+    state.draftContent = storedDraft.content;
+    state.mode = 'edit';
+    renderNoteDetail();
+    showStatus('Restored unsaved draft.', 'ok');
+  });
+  el('btn-discard-draft')?.addEventListener('click', () => {
+    clearLocalDraft(n.path);
+    renderNoteDetail();
+    showStatus('Discarded local draft.', 'ok');
+  });
+
   el('btn-open-conflict')?.addEventListener('click', () => openConflictSheet(d.conflict));
   el('btn-footer-edit')?.addEventListener('click', () => enterEditMode());
+  el('btn-footer-rename')?.addEventListener('click', () => openRenameSheet());
   el('btn-footer-archive')?.addEventListener('click', () => openArchiveSheet());
   el('btn-footer-graph')?.addEventListener('click', () => {
     state.graphCenter = n.title;
@@ -788,12 +1287,13 @@ function renderNoteDetail() {
   renderInspector();
 }
 
+/* ---------- Graph, Vault Health, Trash Views ---------- */
+
 async function renderGraphView() {
   updateDetailToolbar();
   const data = await fetchGraph();
   state.graphData = data;
 
-  // Populate focal-note switcher in Graph view
   const centerSelect = el('graph-center-select');
   if (centerSelect) {
     const titles = Array.from(new Set(state.allNotesLookup.keys())).sort((a, b) => a.localeCompare(b));
@@ -1053,8 +1553,8 @@ async function openTrashPreviewSheet(trashId) {
     const days = item.days_remaining;
     const daysText = days === 1 ? '1 day left' : `${days} days left`;
     const pillCls = days <= 5 ? 'status-pill--warn' : 'status-pill--info';
-
     const deletedDate = item.deleted_at ? item.deleted_at.slice(0, 10) : '';
+
     el('sheet-trash-preview-title').textContent = item.title;
     el('trash-preview-meta').innerHTML = `
       <span class="t-footnote t-secondary">${escapeHtml(item.original_path)}</span>
@@ -1062,7 +1562,7 @@ async function openTrashPreviewSheet(trashId) {
       <span class="t-footnote t-secondary">· ${item.words} ${item.words === 1 ? 'word' : 'words'}</span>
       <span class="status-pill ${pillCls}">${ICONS.clock}${escapeHtml(daysText)}</span>
     `;
-    el('trash-preview-body').innerHTML = renderMarkdown(detail.body, state.allNotesLookup);
+    el('trash-preview-body').innerHTML = renderMarkdown(detail.body, state.allNotesLookup, STATIC_SNAPSHOT?.attachments || null);
     el('btn-trash-preview-restore').hidden = IS_STATIC;
     el('trash-preview-footer').hidden = IS_STATIC;
     openSheet('sheet-trash-preview');
@@ -1093,7 +1593,7 @@ function openPurgeSheet(pending) {
   state.pendingPurge = pending;
   if (pending.mode === 'empty') {
     const count = state.trash?.count || 0;
-    el('sheet-purge-title').textContent = `Empty Recently Deleted?`;
+    el('sheet-purge-title').textContent = 'Empty Recently Deleted?';
     el('purge-confirm-desc').textContent =
       `This permanently deletes all ${count} ${count === 1 ? 'note' : 'notes'} from Recently Deleted. This cannot be undone from the app.`;
     el('btn-confirm-purge').textContent = 'Empty Trash';
@@ -1106,12 +1606,202 @@ function openPurgeSheet(pending) {
   openSheet('sheet-purge');
 }
 
+/* ---------- ⌘K Command Palette ---------- */
+
+function buildPaletteItems(query) {
+  const commands = [];
+  if (!IS_STATIC) {
+    commands.push({
+      id: 'cmd-new',
+      group: 'Commands',
+      label: 'New Note',
+      meta: 'N',
+      icon: ICONS.plus,
+      run: () => guardUnsaved(() => openNewNoteSheet()),
+    });
+  }
+  if (state.detail && !IS_STATIC) {
+    commands.push({
+      id: 'cmd-edit',
+      group: 'Commands',
+      label: `Edit "${state.detail.note.title}"`,
+      meta: 'E',
+      icon: ICONS.edit,
+      run: () => enterEditMode(),
+    });
+    commands.push({
+      id: 'cmd-rename',
+      group: 'Commands',
+      label: `Rename "${state.detail.note.title}"`,
+      meta: 'Updates links',
+      icon: ICONS.edit,
+      run: () => guardUnsaved(() => openRenameSheet()),
+    });
+    if (state.detail.note.path !== 'INDEX.md' && state.detail.note.path !== 'ARCHITECTURE.md') {
+      commands.push({
+        id: 'cmd-trash-cur',
+        group: 'Commands',
+        label: `Move "${state.detail.note.title}" to Trash`,
+        meta: '30-day retention',
+        icon: ICONS.trash,
+        run: () => guardUnsaved(() => openDeleteSheet()),
+      });
+    }
+  }
+
+  commands.push(
+    {
+      id: 'cmd-inbox',
+      group: 'Commands',
+      label: 'Open Inbox',
+      meta: `${state.vault?.inbox_count || 0} notes`,
+      icon: ICONS.inbox,
+      run: () =>
+        guardUnsaved(() => {
+          state.view = 'notes';
+          state.folder = '00-inbox';
+          state.tag = null;
+          state.mode = 'read';
+          refreshView();
+        }),
+    },
+    {
+      id: 'cmd-graph',
+      group: 'Commands',
+      label: 'Open Neighbor Graph',
+      meta: 'Explore',
+      icon: ICONS.graph,
+      run: () =>
+        guardUnsaved(() => {
+          state.view = 'graph';
+          state.mode = 'read';
+          refreshView();
+        }),
+    },
+    {
+      id: 'cmd-trash',
+      group: 'Commands',
+      label: 'Open Recently Deleted',
+      meta: `${state.vault?.trash_count || 0} deleted`,
+      icon: ICONS.trash,
+      run: () =>
+        guardUnsaved(() => {
+          state.view = 'trash';
+          state.mode = 'read';
+          refreshView();
+        }),
+    },
+    {
+      id: 'cmd-vault',
+      group: 'Commands',
+      label: 'Open Vault Health',
+      meta: 'Sync & Validate',
+      icon: ICONS.shield,
+      run: () =>
+        guardUnsaved(() => {
+          state.view = 'vault';
+          state.mode = 'read';
+          refreshView();
+        }),
+    }
+  );
+
+  const noteItems = state.allNotesList.map((n) => ({
+    id: `note-${n.path}`,
+    group: 'Notes',
+    label: n.title,
+    meta: folderLabel(n.folder),
+    searchText: `${n.title} ${(n.tags || []).join(' ')} ${n.path}`,
+    icon: folderIcon(n.folder),
+    run: () => guardUnsaved(() => openNote(n.path, true)),
+  }));
+
+  const q = query.trim();
+  const scoredNotes = noteItems
+    .map((item) => ({ ...item, score: Math.max(fuzzyScore(q, item.label), fuzzyScore(q, item.searchText) * 0.85) }))
+    .filter((item) => !q || item.score > 0)
+    .sort((a, b) => b.score - a.score || a.label.localeCompare(b.label))
+    .slice(0, 8);
+
+  const scoredCmds = commands
+    .map((item) => ({ ...item, score: fuzzyScore(q, item.label) }))
+    .filter((item) => !q || item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+
+  // Show Notes first when searching, Commands + Notes cleanly grouped
+  return q ? [...scoredNotes, ...scoredCmds] : [...scoredCmds.slice(0, 5), ...scoredNotes.slice(0, 6)];
+}
+
+function renderPaletteResults() {
+  const container = el('palette-results');
+  const items = state.palette.items;
+  if (!items.length) {
+    container.innerHTML = '<div class="empty-state" style="padding:24px"><p class="t-subhead t-secondary">No matching notes or commands.</p></div>';
+    return;
+  }
+
+  let currentGroup = null;
+  const html = [];
+  items.forEach((item, idx) => {
+    if (item.group !== currentGroup) {
+      currentGroup = item.group;
+      html.push(`<div class="palette-group-label">${escapeHtml(currentGroup)}</div>`);
+    }
+    const selected = idx === state.palette.activeIndex;
+    html.push(`
+      <button
+        type="button"
+        class="palette-item"
+        role="option"
+        id="palette-opt-${idx}"
+        data-palette-idx="${idx}"
+        aria-selected="${selected ? 'true' : 'false'}"
+      >
+        <span class="palette-item-left">
+          ${item.icon}
+          <span class="palette-item-title">${escapeHtml(item.label)}</span>
+        </span>
+        <span class="palette-item-meta">${escapeHtml(item.meta)}</span>
+      </button>
+    `);
+  });
+
+  container.innerHTML = html.join('');
+  container.querySelectorAll('[data-palette-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => executePaletteItem(Number(btn.dataset.paletteIdx)));
+  });
+
+  const activeEl = el(`palette-opt-${state.palette.activeIndex}`);
+  activeEl?.scrollIntoView({ block: 'nearest' });
+}
+
+function openCommandPalette() {
+  state.palette.open = true;
+  state.palette.query = '';
+  state.palette.items = buildPaletteItems('');
+  state.palette.activeIndex = 0;
+  const input = el('palette-input');
+  input.value = '';
+  renderPaletteResults();
+  openSheet('sheet-palette');
+  input.focus();
+}
+
+function executePaletteItem(index) {
+  const item = state.palette.items[index];
+  if (!item) return;
+  closeSheets();
+  item.run();
+}
+
 /* ---------- Navigation & State Actions ---------- */
 
 async function openNote(relPath, activateMobileDetail = false) {
   try {
     state.selectedPath = relPath;
     state.mode = 'read';
+    closeAutocomplete();
     state.detail = await fetchNoteDetail(relPath);
     state.draftContent = state.detail.raw;
     state.graphCenter = state.detail.note.title;
@@ -1137,18 +1827,26 @@ async function openNote(relPath, activateMobileDetail = false) {
 function enterEditMode() {
   if (!state.detail || IS_STATIC) return;
   state.mode = 'edit';
-  state.draftContent = state.detail.raw;
+  if (!state.draftContent) state.draftContent = state.detail.raw;
   renderNoteDetail();
 }
 
-function exitEditMode() {
+function exitEditMode(forceDiscard = false) {
+  if (!forceDiscard && isEditorDirty()) {
+    guardUnsaved(() => exitEditMode(true));
+    return;
+  }
+  if (state.detail && forceDiscard) {
+    clearLocalDraft(state.detail.note.path);
+  }
+  closeAutocomplete();
   state.mode = 'read';
   if (state.detail) state.draftContent = state.detail.raw;
   renderNoteDetail();
 }
 
 async function saveCurrentNote() {
-  if (!state.detail || IS_STATIC) return;
+  if (!state.detail || IS_STATIC) return false;
   const relPath = state.detail.note.path;
   const encoded = relPath.split('/').map(encodeURIComponent).join('/');
   const res = await apiFetch(`/api/notes/${encoded}`, {
@@ -1166,20 +1864,38 @@ async function saveCurrentNote() {
     openConflictSheet(res.data.conflict);
     showStatus('Sync conflict detected — both versions preserved.', 'error');
     await refreshMetadataOnly();
-    return;
+    return false;
   }
 
   if (!res.ok) {
     showStatus(res.data.error || 'Unable to save note', 'error');
-    return;
+    return false;
   }
 
+  clearLocalDraft(relPath);
+  closeAutocomplete();
   state.detail = res.data.detail;
   state.draftContent = state.detail.raw;
   state.mode = 'read';
-  showStatus('Saved changes cleanly.', 'ok');
+
+  const linkUpdates = res.data.link_updates;
+  if (linkUpdates?.renamed) {
+    const updatedN = (linkUpdates.updated_references || []).length;
+    const conflictN = (linkUpdates.conflicted_references || []).length;
+    if (conflictN > 0) {
+      showStatus(`Saved · Updated ${updatedN} linked notes (${conflictN} conflicts preserved).`, 'error');
+    } else if (updatedN > 0) {
+      showStatus(`Saved · Updated [[wikilinks]] in ${updatedN} ${updatedN === 1 ? 'note' : 'notes'}.`, 'ok');
+    } else {
+      showStatus('Saved changes cleanly.', 'ok');
+    }
+  } else {
+    showStatus('Saved changes cleanly.', 'ok');
+  }
+
   await refreshMetadataOnly();
   renderNoteDetail();
+  return true;
 }
 
 async function refreshMetadataOnly() {
@@ -1237,6 +1953,7 @@ async function refreshView() {
 /* ---------- Modal Sheets ---------- */
 
 function closeSheets() {
+  state.palette.open = false;
   el('sheet-backdrop').hidden = true;
   document.querySelectorAll('#sheet-backdrop .sheet').forEach((s) => {
     s.hidden = true;
@@ -1248,6 +1965,7 @@ function openSheet(sheetId) {
   el('sheet-backdrop').hidden = false;
   const sheet = el(sheetId);
   sheet.hidden = false;
+  if (sheetId === 'sheet-palette') state.palette.open = true;
   const firstInput = sheet.querySelector('input, textarea, select, button');
   firstInput?.focus();
 }
@@ -1261,6 +1979,23 @@ function openNewNoteSheet(prefill = {}) {
   el('new-note-error').hidden = true;
   openSheet('sheet-new-note');
   el('new-note-title').focus();
+}
+
+function openRenameSheet() {
+  if (!state.detail || IS_STATIC) return;
+  const n = state.detail.note;
+  el('rename-new-title').value = n.title;
+  el('rename-file-checkbox').checked = false;
+  el('rename-error').hidden = true;
+  const backlinkCount = (state.detail.backlinks || []).length;
+  el('rename-desc').textContent =
+    backlinkCount > 0
+      ? `Renaming "${n.title}" will automatically update [[wikilinks]] in ${backlinkCount} linked ${backlinkCount === 1 ? 'note' : 'notes'}.`
+      : `Update "${n.title}". Any [[wikilinks]] pointing to this title across the vault update automatically.`;
+  openSheet('sheet-rename');
+  const inp = el('rename-new-title');
+  inp.focus();
+  inp.select();
 }
 
 function openArchiveSheet() {
@@ -1333,7 +2068,6 @@ function switchConflictTab(tabName) {
   el('conflict-panel-compare').hidden = tabName !== 'compare';
   el('conflict-panel-diff').hidden = tabName !== 'diff';
   el('conflict-panel-merge').hidden = tabName !== 'merge';
-  // Show prominent "Save Merged" only when actively editing a custom merge (safer default!)
   el('btn-resolve-merged').hidden = tabName !== 'merge';
 }
 
@@ -1353,6 +2087,7 @@ async function resolveActiveConflict(strategy) {
     showStatus(res.data.error || 'Unable to resolve conflict', 'error');
     return;
   }
+  clearLocalDraft(c.path);
   closeSheets();
   state.activeConflict = null;
   state.mode = 'read';
@@ -1368,11 +2103,86 @@ async function resolveActiveConflict(strategy) {
 /* ---------- Event Binding ---------- */
 
 function bindEvents() {
-  // Sidebar Explore navigation
+  // Warn before tab/browser close when editor has unsaved changes
+  window.addEventListener('beforeunload', (e) => {
+    if (isEditorDirty()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
+  // Unsaved Changes Sheet Actions
+  el('btn-unsaved-save').addEventListener('click', async () => {
+    const next = state.pendingUnsavedAction;
+    state.pendingUnsavedAction = null;
+    closeSheets();
+    const ok = await saveCurrentNote();
+    if (ok && next) next();
+  });
+  el('btn-unsaved-keep').addEventListener('click', () => {
+    state.pendingUnsavedAction = null;
+    closeSheets();
+    el('note-editor-textarea')?.focus();
+  });
+  el('btn-unsaved-discard').addEventListener('click', () => {
+    const next = state.pendingUnsavedAction;
+    state.pendingUnsavedAction = null;
+    if (state.detail) {
+      clearLocalDraft(state.detail.note.path);
+      state.draftContent = state.detail.raw;
+    }
+    state.mode = 'read';
+    closeAutocomplete();
+    closeSheets();
+    showStatus('Discarded unsaved changes.', 'ok');
+    if (next) next();
+  });
+
+  // Hidden image file picker (mobile/accessible alternative to paste/drop)
+  el('image-upload-input').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    const textarea = el('note-editor-textarea');
+    if (file && textarea) {
+      uploadAndInsertImage(file, textarea);
+    }
+    e.target.value = '';
+  });
+
+  // Command Palette trigger & keyboard navigation
+  el('btn-open-palette')?.addEventListener('click', () => openCommandPalette());
+  const paletteInput = el('palette-input');
+  paletteInput.addEventListener('input', () => {
+    state.palette.query = paletteInput.value;
+    state.palette.items = buildPaletteItems(state.palette.query);
+    state.palette.activeIndex = 0;
+    renderPaletteResults();
+  });
+  paletteInput.addEventListener('keydown', (e) => {
+    const len = state.palette.items.length;
+    if (!len) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.palette.activeIndex = (state.palette.activeIndex + 1) % len;
+      renderPaletteResults();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      state.palette.activeIndex = (state.palette.activeIndex - 1 + len) % len;
+      renderPaletteResults();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      executePaletteItem(state.palette.activeIndex);
+    }
+  });
+
+  // Sidebar Explore & Trash navigation
   document.querySelectorAll('#sidebar [data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.view = btn.dataset.nav;
-      refreshView();
+      const targetView = btn.dataset.nav;
+      guardUnsaved(() => {
+        state.view = targetView;
+        state.mode = 'read';
+        refreshView();
+      });
     });
   });
 
@@ -1380,20 +2190,23 @@ function bindEvents() {
   document.querySelectorAll('#tabbar .tab').forEach((tab) => {
     tab.addEventListener('click', () => {
       const target = tab.dataset.tab;
-      el('app-root').dataset.mobileDetail = 'false';
-      if (target === 'notes') {
-        state.view = 'notes';
-        if (state.folder === '00-inbox') state.folder = '__all__';
-      } else if (target === 'inbox') {
-        state.view = 'notes';
-        state.folder = '00-inbox';
-        state.tag = null;
-      } else if (target === 'graph') {
-        state.view = 'graph';
-      } else if (target === 'vault') {
-        state.view = 'vault';
-      }
-      refreshView();
+      guardUnsaved(() => {
+        el('app-root').dataset.mobileDetail = 'false';
+        state.mode = 'read';
+        if (target === 'notes') {
+          state.view = 'notes';
+          if (state.folder === '00-inbox') state.folder = '__all__';
+        } else if (target === 'inbox') {
+          state.view = 'notes';
+          state.folder = '00-inbox';
+          state.tag = null;
+        } else if (target === 'graph') {
+          state.view = 'graph';
+        } else if (target === 'vault') {
+          state.view = 'vault';
+        }
+        refreshView();
+      });
     });
   });
 
@@ -1413,8 +2226,10 @@ function bindEvents() {
       refreshView();
       return;
     }
-    el('app-root').dataset.mobileDetail = 'false';
-    if (state.mode === 'edit') exitEditMode();
+    guardUnsaved(() => {
+      el('app-root').dataset.mobileDetail = 'false';
+      if (state.mode === 'edit') exitEditMode(true);
+    });
   });
 
   // Search
@@ -1468,11 +2283,11 @@ function bindEvents() {
   });
 
   // Detail toolbar actions
-  el('btn-new-note').addEventListener('click', () => openNewNoteSheet());
-  el('btn-new-mobile').addEventListener('click', () => openNewNoteSheet());
+  el('btn-new-note').addEventListener('click', () => guardUnsaved(() => openNewNoteSheet()));
+  el('btn-new-mobile').addEventListener('click', () => guardUnsaved(() => openNewNoteSheet()));
   el('btn-save-note').addEventListener('click', () => saveCurrentNote());
   el('btn-cancel-edit').addEventListener('click', () => exitEditMode());
-  el('btn-archive-note').addEventListener('click', () => openArchiveSheet());
+  el('btn-archive-note').addEventListener('click', () => guardUnsaved(() => openArchiveSheet()));
   el('btn-toggle-inspector').addEventListener('click', () => {
     state.inspectorOpen = !state.inspectorOpen;
     updateDetailToolbar();
@@ -1516,6 +2331,7 @@ function bindEvents() {
   // Modal sheets close
   el('sheet-backdrop').addEventListener('click', (e) => {
     if (e.target === el('sheet-backdrop') || e.target.closest('[data-close-sheet]')) {
+      state.pendingUnsavedAction = null;
       closeSheets();
     }
   });
@@ -1546,6 +2362,53 @@ function bindEvents() {
     showStatus(`Created "${res.data.note.title}".`, 'ok');
     await refreshMetadataOnly();
     await openNote(res.data.note.path, true);
+  });
+
+  // Rename Note Form
+  el('form-rename').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.detail) return;
+    const relPath = state.detail.note.path;
+    const encoded = relPath.split('/').map(encodeURIComponent).join('/');
+    const newTitle = el('rename-new-title').value.trim();
+    const renameFile = el('rename-file-checkbox').checked;
+    const errEl = el('rename-error');
+    errEl.hidden = true;
+
+    const res = await apiFetch(`/api/notes/${encoded}/rename`, {
+      method: 'POST',
+      body: JSON.stringify({
+        new_title: newTitle,
+        base_hash: state.detail.hash,
+        rename_file: renameFile,
+      }),
+    });
+
+    if (res.status === 409 && res.data.conflict) {
+      closeSheets();
+      openConflictSheet(res.data.conflict);
+      showStatus('File changed on disk before rename — conflict preserved.', 'error');
+      return;
+    }
+
+    if (!res.ok) {
+      errEl.textContent = res.data.error || 'Unable to rename note';
+      errEl.hidden = false;
+      return;
+    }
+
+    closeSheets();
+    const updatedN = (res.data.updated_references || []).length;
+    const conflictN = (res.data.conflicted_references || []).length;
+    const msg =
+      conflictN > 0
+        ? `Renamed to "${res.data.new_title}" · Updated ${updatedN} linked notes (${conflictN} conflicts preserved).`
+        : updatedN > 0
+          ? `Renamed to "${res.data.new_title}" · Updated [[wikilinks]] in ${updatedN} ${updatedN === 1 ? 'note' : 'notes'}.`
+          : `Renamed to "${res.data.new_title}".`;
+    showStatus(msg, conflictN > 0 ? 'error' : 'ok');
+    await refreshMetadataOnly();
+    await openNote(res.data.path, true);
   });
 
   // Archive Note Form
@@ -1594,6 +2457,7 @@ function bindEvents() {
       showStatus(res.data.error || 'Unable to move note to Recently Deleted', 'error');
       return;
     }
+    clearLocalDraft(relPath);
     const trashId = res.data.item?.id;
     state.selectedPath = null;
     state.detail = null;
@@ -1657,20 +2521,23 @@ function bindEvents() {
     const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || '');
     const meta = e.metaKey || e.ctrlKey;
 
-    if (e.key === 'Escape') {
-      if (!el('sheet-backdrop').hidden) {
+    if (meta && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (state.palette.open) {
         closeSheets();
-      } else if (state.mode === 'edit') {
-        exitEditMode();
+      } else {
+        openCommandPalette();
       }
       return;
     }
 
-    if (meta && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      state.view = 'notes';
-      el('search-input').focus();
-      el('search-input').select();
+    if (e.key === 'Escape') {
+      if (!el('sheet-backdrop').hidden) {
+        state.pendingUnsavedAction = null;
+        closeSheets();
+      } else if (state.mode === 'edit') {
+        exitEditMode();
+      }
       return;
     }
 
@@ -1693,7 +2560,7 @@ function bindEvents() {
       el('search-input').focus();
     } else if (e.key.toLowerCase() === 'n' && !IS_STATIC) {
       e.preventDefault();
-      openNewNoteSheet();
+      guardUnsaved(() => openNewNoteSheet());
     } else if (e.key.toLowerCase() === 'e' && state.view === 'notes' && state.detail && !IS_STATIC) {
       e.preventDefault();
       enterEditMode();

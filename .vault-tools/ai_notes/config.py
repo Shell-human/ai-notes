@@ -23,6 +23,7 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset(
         ".vault-state",
         ".obsidian",
         "90-templates",
+        "attachments",
         "node_modules",
         "__pycache__",
         ".pytest_cache",
@@ -55,6 +56,7 @@ class VaultConfig:
     conflicts_file: pathlib.Path
     trash_dir: pathlib.Path
     trash_index_file: pathlib.Path
+    attachments_dir: pathlib.Path
     templates_dir: pathlib.Path
     inbox_folder: str = "00-inbox"
     folders: tuple[tuple[str, str], ...] = DEFAULT_FOLDERS
@@ -64,6 +66,7 @@ class VaultConfig:
     default_graph_limit: int = 40
     default_graph_depth: int = 2
     trash_retention_days: int = 30
+    max_attachment_bytes: int = 10 * 1024 * 1024
     extra: dict[str, object] = field(default_factory=dict)
 
     @classmethod
@@ -104,6 +107,7 @@ class VaultConfig:
 
         state_dir = resolved / ".vault-state"
         trash_dir = resolved / ".trash"
+        attachments_dir = resolved / "attachments"
         return cls(
             root=resolved,
             index_file=resolved / ".vault-index.json",
@@ -113,6 +117,7 @@ class VaultConfig:
             conflicts_file=state_dir / "conflicts.json",
             trash_dir=trash_dir,
             trash_index_file=trash_dir / ".trash-index.json",
+            attachments_dir=attachments_dir,
             templates_dir=resolved / "90-templates",
             inbox_folder=str(overrides.get("inbox_folder", "00-inbox")),
             folders=folders,
@@ -122,6 +127,7 @@ class VaultConfig:
             default_graph_limit=int(overrides.get("default_graph_limit", 40)),
             default_graph_depth=int(overrides.get("default_graph_depth", 2)),
             trash_retention_days=max(1, int(overrides.get("trash_retention_days", 30))),
+            max_attachment_bytes=max(1024, int(overrides.get("max_attachment_bytes", 10 * 1024 * 1024))),
             extra=overrides,
         )
 

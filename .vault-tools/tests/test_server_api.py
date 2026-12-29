@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import pathlib
 import sys
@@ -153,6 +154,85 @@ class TestServerAPI(unittest.TestCase):
         self.assertTrue(purged["purged"])
         status, _, empty_list = self._req("GET", "/api/trash")
         self.assertEqual(empty_list["count"], 0)
+
+    def test_rename_and_attachment_endpoints(self) -> None:
+        # Create two linked notes
+        status, _, n1 = self._req(
+            "POST",
+            "/api/notes",
+            {"title": "Topic A", "folder": "10-notes", "body": "Details of Topic A."},
+        )
+        self.assertEqual(status, 201)
+        status, _, n2 = self._req(
+            "POST",
+            "/api/notes",
+            {"title": "Topic B", "folder": "10-notes", "body": "References [[Topic A]] and [[Topic A#Top|Alias]]."},
+        )
+        self.assertEqual(status, 201)
+
+        # Rename Topic A -> Topic Alpha via API
+        status, _, renamed = self._req(
+            "POST",
+            f"/api/notes/{n1['note']['path']}/rename",
+            {"new_title": "Topic Alpha", "base_hash": n1["hash"], "rename_file": False},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(renamed["updated_references"]), 1)
+
+        # Verify Topic B wikilinks updated
+        status, _, b_detail = self._req("GET", f"/api/notes/{n2['note']['path']}")
+        self.assertEqual(status, 200)
+        self.assertIn("[[Topic Alpha]]", b_detail["raw"])
+        self.assertIn("[[Topic Alpha#Top|Alias]]", b_detail["raw"])
+
+        # Stale base_hash rename returns 409 Conflict
+        status, _, conflict = self._req(
+            "POST",
+            f"/api/notes/{n1['note']['path']}/rename",
+            {"new_title": "Stale Rename", "base_hash": n1["hash"]},
+        )
+        self.assertEqual(status, 409)
+        self.assertEqual(conflict["status"], "conflict")
+
+        # Upload PNG via base64 + verify auto-suffix + fetch /attachments/<filename>
+        tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        status, _, att1 = self._req(
+            "POST",
+            "/api/attachments",
+            {"filename": "shot.png", "content_type": "image/png", "data_base64": tiny_png_b64},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(att1["filename"], "shot.png")
+        self.assertEqual(att1["wikilink"], "![[shot.png]]")
+
+        status, _, att2 = self._req(
+            "POST",
+            "/api/attachments",
+            {"filename": "shot.png", "content_type": "image/png", "data_base64": tiny_png_b64},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(att2["filename"], "shot-2.png")
+
+        # Reject invalid SVG upload
+        svg_b64 = base64.b64encode(b"<svg></svg>").decode("ascii")
+        status, _, _ = self._req(
+            "POST",
+            "/api/attachments",
+            {"filename": "bad.svg", "content_type": "image/svg+xml", "data_base64": svg_b64},
+        )
+        self.assertEqual(status, 400)
+
+        # Fetch saved image bytes
+        req = urllib.request.Request(f"{self.base}/attachments/shot.png", method="GET")
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertTrue(resp.read().startswith(b"\x89PNG"))
+
+        # Reject attachment path traversal
+        status, _, _ = self._req("GET", "/attachments/..%2FINDEX.md")
+        self.assertEqual(status, 403)
 
     def test_security_path_traversal_and_csrf_origin(self) -> None:
         status, _, _ = self._req("GET", "/api/notes/..%2F..%2Fetc%2Fpasswd")

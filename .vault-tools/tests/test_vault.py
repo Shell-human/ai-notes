@@ -75,6 +75,19 @@ class TestCLISmoke(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("Design System", r.stdout)
 
+            # Rename CLI propagates wikilinks across vault
+            r = self._run(
+                [sys.executable, ".vault-tools/vault.py", "new", "Referencing Note", "--folder", "10-notes", "--body", "See [[Design System]]."],
+                tmp,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = self._run(
+                [sys.executable, ".vault-tools/vault.py", "--json", "rename", "10-notes/Design-System.md", "Apple Design System"],
+                tmp,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("[[Apple Design System]]", (tmp / "10-notes" / "Referencing-Note.md").read_text(encoding="utf-8"))
+
             # Trash CLI workflow: soft-delete -> list --json -> restore -> soft-delete -> purge --all
             r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "trash", "delete", "10-notes/Design-System.md"], tmp)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -82,7 +95,7 @@ class TestCLISmoke(unittest.TestCase):
 
             r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "trash", "list"], tmp)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("Design System", r.stdout)
+            self.assertIn("Apple Design System", r.stdout)
 
             r = self._run([sys.executable, ".vault-tools/vault.py", "--json", "trash", "restore", "10-notes/Design-System.md"], tmp)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

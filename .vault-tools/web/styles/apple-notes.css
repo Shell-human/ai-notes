@@ -447,6 +447,18 @@ body {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1;
+}
+
+.sidebar-brand-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-trigger-btn {
+  color: var(--label-2);
+  flex-shrink: 0;
 }
 
 .sidebar-section-label {
@@ -1164,6 +1176,26 @@ button.list-row:hover {
   flex-wrap: wrap;
 }
 
+.draft-recovery-callout {
+  margin-bottom: var(--space-5);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--bg-2);
+  border-left: 3px solid var(--accent-fill);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.callout-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 /* Editorial Markdown Typography */
 .markdown-body {
   font-size: var(--text-body);
@@ -1233,6 +1265,28 @@ button.list-row:hover {
 .markdown-body th {
   font-weight: 600;
   color: var(--label-2);
+}
+
+.note-figure {
+  margin: var(--space-4) 0;
+}
+
+.note-figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  border: 0.5px solid var(--separator);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .note-figure img {
+    filter: brightness(0.94);
+  }
+}
+
+:root[data-theme="dark"] .note-figure img {
+  filter: brightness(0.94);
 }
 
 .wikilink {
@@ -1330,7 +1384,26 @@ button.list-row:hover {
 .editor-shell {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
+  position: relative;
+}
+
+.editor-helper-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.editor-dropzone {
+  position: relative;
+  border-radius: var(--radius-md);
+  transition: box-shadow var(--dur-fast) ease-out;
+}
+
+.editor-dropzone--dragover {
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 .editor-textarea {
@@ -1348,6 +1421,191 @@ button.list-row:hover {
 .editor-textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: 0;
+}
+
+/* Editor Autocomplete Popover ([[wikilinks]] & #tags) */
+.autocomplete-popover {
+  position: relative;
+  z-index: 30;
+  background: var(--bg-cell);
+  border: 0.5px solid var(--separator);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  max-height: 240px;
+  overflow-y: auto;
+  padding: var(--space-1);
+}
+
+.autocomplete-header {
+  padding: 6px var(--space-3);
+  font-size: var(--text-caption-1);
+  font-weight: 600;
+  color: var(--label-2);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.autocomplete-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--label);
+  font: 500 var(--text-callout) / 1.25 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+
+.autocomplete-item:hover,
+.autocomplete-item[aria-selected="true"] {
+  background: var(--surface-selected);
+  color: var(--accent-text);
+}
+
+.autocomplete-item[aria-selected="true"] .autocomplete-meta {
+  color: var(--accent-text);
+}
+
+.autocomplete-meta {
+  font-size: var(--text-footnote);
+  color: var(--label-2);
+  flex-shrink: 0;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent-fill);
+  cursor: pointer;
+}
+
+/* ⌘K Command Palette (Spotlight-style centered overlay) */
+.palette-sheet {
+  width: min(100%, 600px);
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.palette-input-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.palette-input {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 var(--space-2) 0 36px;
+  border: 0;
+  background: transparent;
+  color: var(--label);
+  font: 400 var(--text-body) / 1.3 var(--font);
+}
+
+.palette-input::placeholder {
+  color: var(--placeholder);
+}
+
+.palette-input:focus {
+  outline: none;
+}
+
+.palette-results {
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.palette-group-label {
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  font-size: var(--text-caption-1);
+  font-weight: 600;
+  color: var(--label-2);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--label);
+  font: 400 var(--text-callout) / 1.25 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+
+.palette-item-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  flex: 1;
+}
+
+.palette-item-left svg {
+  width: 18px;
+  height: 18px;
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.palette-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.palette-item-meta {
+  font-size: var(--text-footnote);
+  color: var(--label-2);
+  flex-shrink: 0;
+}
+
+.palette-item:hover,
+.palette-item[aria-selected="true"] {
+  background: var(--surface-selected);
+  color: var(--accent-text);
+}
+
+.palette-item[aria-selected="true"] .palette-item-meta {
+  color: var(--accent-text);
+}
+
+.palette-footer {
+  padding: var(--space-2) var(--space-4);
+  border-top: 0.5px solid var(--separator);
+  background: var(--bg-2);
 }
 
 /* ---------- Cards & Empty States ---------- */

@@ -34,7 +34,7 @@ INDEX.md        root index with [[wikilinks]]
   - Two-layer material discipline: Liquid Glass only on functional chrome (sidebar, sticky toolbar, compact tab bar); opaque semantic surfaces for reading, editing, lists, and sheets.
   - Adaptive compact (`< 900px` tab bar) and regular (`>= 900px` three-pane split view) layouts.
   - Verified WCAG ≥ 4.5:1 contrast across all light and dark token pairs; respects system dark mode, reduced motion, reduced transparency, and increased contrast.
-  - Full-text search, bounded k-hop neighbor graph, backlinks inspector, inbox archiving, and visual conflict resolution sheet.
+  - Full-text search, `⌘K` fuzzy command palette, `[[` wikilink & `#` tag editor autocomplete, unsaved-change guard with `localStorage` draft recovery, atomic rename with vault-wide link propagation, image paste/drop to `attachments/`, bounded k-hop neighbor graph, backlinks inspector, inbox archiving, Recently Deleted, and visual conflict resolution sheet.
 
 ## Quick start
 
@@ -49,6 +49,8 @@ python3 .vault-tools/vault.py build-web --out dist/index.html
 python3 .vault-tools/vault.py validate --strict
 python3 .vault-tools/vault.py new "System Design Notes" --folder 00-inbox --tags architecture
 python3 .vault-tools/vault.py archive 00-inbox/System-Design-Notes.md --to 10-notes
+python3 .vault-tools/vault.py rename 10-notes/System-Design-Notes.md "Distributed Systems Notes"
+python3 .vault-tools/vault.py attach /path/to/diagram.png
 python3 .vault-tools/vault.py search "three-way merge"
 python3 .vault-tools/vault.py graph --center Architecture --depth 2 --limit 40
 python3 .vault-tools/vault.py stats
