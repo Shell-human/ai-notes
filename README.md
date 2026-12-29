@@ -1,74 +1,181 @@
+<div align="center">
+
 # AI Notes
 
-An engineering-grade personal notes system: an Obsidian-compatible Markdown vault as the canonical store, maintained by an AI agent, with a built-in Apple-HIG / Liquid Glass web view on top.
+**A local-first, Obsidian-compatible Markdown vault built for human + AI agent workflows — paired with a zero-dependency Apple HIG & Liquid Glass web view.**
 
-**Principles: concise + efficient + built to run for years.** Files are canonical; any UI is a view. No sync may silently lose data or silently diverge.
+*Concise · Efficient · Built to run for years.*
 
-English | [简体中文](README.zh-CN.md)
+[![Validate](https://github.com/Shell-human/ai-notes/actions/workflows/validate.yml/badge.svg)](https://github.com/Shell-human/ai-notes/actions/workflows/validate.yml)
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-0071ec)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-34c759)
+![WCAG AA 4.5:1](https://img.shields.io/badge/Contrast-WCAG_AA_%E2%89%A5_4.5:1-166d2d)
+![License MIT](https://img.shields.io/badge/License-MIT-8e8e93)
 
-## Layout
+English · [简体中文](README.zh-CN.md)
 
-```
-00-inbox/       inbox — capture quickly, archive cleanly
-10-notes/       permanent notes
-20-projects/    active and archived projects
-30-people/      people & relationships
-90-templates/   note, project, and person templates
-.vault-tools/
-  vault.py      CLI entrypoint (zero third-party Python dependencies)
-  ai_notes/     modular engine: parser, indexer, validator, merge, search, graph, server
-  web/          Apple HIG & Liquid Glass web view (zero external CDN assets)
-  commit.sh     hardened pipeline: validate -> conflict check -> manifest -> commit
-  export.sh     verified tar.gz + SHA-256 backup incl. Git history
-  tests/        unit, integration, three-way merge, and WCAG contrast audit suite
-ARCHITECTURE.md sync semantics, data rules, scale & design specs
-INDEX.md        root index with [[wikilinks]]
-```
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/preview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/preview-light.png">
+  <img alt="AI Notes — Apple HIG & Liquid Glass three-pane web view" src=".github/assets/preview-light.png" width="100%">
+</picture>
+
+</div>
+
+---
+
+## Philosophy
+
+1. **Files are canonical.** Plain Markdown, YAML frontmatter, `[[wikilinks]]`, and Git history are the single source of truth. Any UI — Obsidian, the built-in web view, or a hosted Space — is just a replaceable view.
+2. **Never silently lose data or diverge.** Every edit, soft-delete, purge, and rename runs through a deterministic four-state **three-way merge** (`base / vault / view`). Concurrent edits return `409 Conflict` and preserve both versions explicitly.
+3. **Zero bloat, zero lock-in.** Pure Python 3.10+ standard library on the backend; vanilla HTML/CSS/ES modules with zero external CDN fonts or scripts on the frontend. Unzip a backup years from now and open it directly in Obsidian.
+
+---
 
 ## Capabilities
 
-- **Obsidian-compatible canonical Markdown**: YAML frontmatter (`title`, `tags`, `aliases`, `created`, `updated`), code-block-aware `[[wikilinks]]`, full Unicode/CJK support, atomic disk writes (`temp + fsync + os.replace`).
-- **Incremental indexing & strict validation**: `stat (mtime_ns, size)` + SHA-256 cache scales effortlessly to 10k+ notes; validates frontmatter, ISO dates, unique titles/aliases, broken links, self-links, and shard thresholds.
-- **True three-way merge sync & 30-day Recently Deleted (`.trash/`)**: compares `base / vault / view` across `active / trashed / purged / absent` states. Deletes move notes to Obsidian-compatible `.trash/` for 30 days with 1-click Undo/Restore and auto-expiry; soft-delete-vs-edit and purge-vs-edit both surface as explicit `409 Conflict` preserving both versions.
-- **Built-in Apple HIG / Liquid Glass web view**:
-  - Two-layer material discipline: Liquid Glass only on functional chrome (sidebar, sticky toolbar, compact tab bar); opaque semantic surfaces for reading, editing, lists, and sheets.
-  - Adaptive compact (`< 900px` tab bar) and regular (`>= 900px` three-pane split view) layouts.
-  - Verified WCAG ≥ 4.5:1 contrast across all light and dark token pairs; respects system dark mode, reduced motion, reduced transparency, and increased contrast.
-  - Full-text search, `⌘K` fuzzy command palette, `[[` wikilink & `#` tag editor autocomplete, unsaved-change guard with `localStorage` draft recovery, atomic rename with vault-wide link propagation, image paste/drop to `attachments/`, bounded k-hop neighbor graph, backlinks inspector, inbox archiving, Recently Deleted, and visual conflict resolution sheet.
+| Area | What's Built In |
+| --- | --- |
+| **Canonical Vault** | Obsidian-compatible YAML frontmatter (`title`, `tags`, `aliases`, `created`, `updated`), code-block-aware `[[wikilinks]]`, full Unicode/CJK support, atomic disk writes (`temp + fsync + os.replace`). |
+| **4-State Three-Way Merge** | Tracks `active`, `trashed`, `purged`, and `absent` states across `base / vault / view` via `.vault-manifest.json`. Soft-delete vs. edit and permanent-purge vs. stale edit both surface explicit conflicts preserving both versions. |
+| **30-Day Recently Deleted** | Obsidian-native `.trash/` soft-delete store with 30-day retention, 1-click Undo banner, read-only preview, collision-safe restore, automatic expiration cleanup, and purge tombstones. |
+| **Safe Title Rename** | Atomically updates frontmatter `title` and rewrites every prose `[[Old]]`, `[[Old#Anchor]]`, and `[[Old|Alias]]` reference vault-wide while skipping code blocks and protecting concurrently edited referencing notes from silent overwrite. |
+| **Apple HIG Web View** | Adaptive three-pane split view (`>= 900px`) and floating 4-tab bar (`< 900px`), `⌘K` fuzzy command palette, `[[` & `#` editor autocomplete, unsaved-leave guard with `localStorage` draft recovery, bounded k-hop neighbor graph, and backlinks inspector. |
+| **Image Attachments** | Paste, drag-and-drop, or pick PNG/JPEG/GIF/WebP images into `attachments/` with magic-byte verification (SVG rejected), 10 MiB limit, automatic `-2`/`-3` suffixing, and inline `![[image.png]]` rendering. |
+| **Scale & Validation** | Single-pass `stat (mtime_ns, size)` + SHA-256 incremental index, strict frontmatter/date/title/link validator, and `build-web` single-file offline HTML exporter. |
 
-## Quick start
+---
+
+## Quick Start
+
+### 1. Launch the built-in Apple HIG Web View
 
 ```bash
-# Launch the local Apple-HIG Web View (http://127.0.0.1:8765)
+git clone https://github.com/Shell-human/ai-notes.git
+cd ai-notes
 python3 .vault-tools/vault.py serve --open
+```
 
-# Export a self-contained static HTML snapshot
+Opens at `http://127.0.0.1:8765` (bound strictly to loopback with Origin CSRF checks and CSP headers).
+
+### 2. Open directly in Obsidian
+
+Open the repository folder as an existing vault in Obsidian. `.obsidian/app.json` is preconfigured for `00-inbox/`, `attachments/`, `.trash/`, and `alwaysUpdateLinks`.
+
+### 3. Export a self-contained static snapshot
+
+```bash
 python3 .vault-tools/vault.py build-web --out dist/index.html
+```
 
-# Vault maintenance & agent workflows (add --json for structured agent output)
-python3 .vault-tools/vault.py validate --strict
-python3 .vault-tools/vault.py new "System Design Notes" --folder 00-inbox --tags architecture
-python3 .vault-tools/vault.py archive 00-inbox/System-Design-Notes.md --to 10-notes
-python3 .vault-tools/vault.py rename 10-notes/System-Design-Notes.md "Distributed Systems Notes"
-python3 .vault-tools/vault.py attach /path/to/diagram.png
-python3 .vault-tools/vault.py search "three-way merge"
-python3 .vault-tools/vault.py graph --center Architecture --depth 2 --limit 40
-python3 .vault-tools/vault.py stats
-python3 .vault-tools/vault.py conflicts
-python3 .vault-tools/vault.py trash list
-python3 .vault-tools/vault.py trash delete 10-notes/System-Design-Notes.md
-python3 .vault-tools/vault.py trash restore 10-notes/System-Design-Notes.md
-python3 .vault-tools/vault.py trash purge --expired
+Produces a single offline HTML file embedding styles, scripts, vault index, and base64 image attachments — no server required.
 
-# Tests, benchmark, commit pipeline, and verified backup
+---
+
+## Sync & Lifecycle Architecture
+
+```mermaid
+flowchart LR
+  Base[".vault-manifest.json<br/>(Sync Base)"] --> Merge{"Four-State<br/>Three-Way Merge"}
+  Vault["Canonical Markdown<br/>+ .trash/"] --> Merge
+  View["Web View / Space<br/>(base_hash + edit)"] --> Merge
+  Merge -->|One side changed| Write["Atomic Write<br/>+ Advance Base"]
+  Merge -->|Both changed & differ| Conflict["HTTP 409 Conflict<br/>Keep Both + Diff"]
+  Conflict --> Resolve["Explicit Resolution<br/>Vault · View · Merged"]
+```
+
+- **One-sided change** (edit, soft-delete to `.trash/`, restore, purge) → converges cleanly and updates `.vault-manifest.json`.
+- **Edit vs. Edit**, **Soft-delete vs. Edit**, or **Permanent Purge vs. Stale Offline Edit** → explicit `409 Conflict` stored in `.vault-state/conflicts.json` with unified diff and both versions intact.
+- **Title Rename vs. Concurrent Reference Edit** → target `base_hash` drift aborts cleanly with zero files touched; referencing notes edited concurrently are queued as conflicts rather than silently overwritten.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete specification and sync contract.
+
+---
+
+## CLI & Agent Workflows
+
+Every command supports `--json` for structured AI agent automation.
+
+| Command | Purpose |
+| --- | --- |
+| `vault.py serve [--port 8765] [--open]` | Start the local Apple HIG web view and REST API |
+| `vault.py validate [--strict]` | Check frontmatter, ISO dates, unique titles/aliases, and `[[wikilinks]]` |
+| `vault.py build [--verify-hashes]` | Incrementally refresh `.vault-index.json` |
+| `vault.py manifest` | Refresh `.vault-manifest.json` three-way merge base |
+| `vault.py new "Title" --folder 00-inbox --tags a,b` | Create a note with valid frontmatter and unique title check |
+| `vault.py archive <path> --to 10-notes` | Move an inbox note to a permanent folder |
+| `vault.py rename <path> "New Title" [--rename-file]` | Rename title and atomically update all `[[wikilinks]]` vault-wide |
+| `vault.py attach /path/to/image.png` | Validate and copy an image into `attachments/` |
+| `vault.py search "query" [--folder ...] [--tag ...]` | Ranked full-text + metadata search (Latin & CJK) |
+| `vault.py graph --center Architecture --depth 2 --limit 40` | Bounded k-hop neighbor graph |
+| `vault.py trash list \| delete \| restore \| purge` | Manage 30-day Recently Deleted notes (`.trash/`) |
+| `vault.py conflicts` / `vault.py resolve <path> --strategy ...` | Inspect or resolve active three-way merge conflicts |
+| `vault.py stats` / `vault.py bench --count 1000` | Vault health summary or synthetic scale benchmark |
+
+### Web Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘K` / `Ctrl+K` | Open Spotlight-style Command Palette (fuzzy search notes & commands) |
+| `N` / `E` / `⌘S` | New note / Edit current note / Save changes |
+| `[[` / `#` | In-editor note link and tag autocomplete (`↑↓`, `Enter`/`Tab`, `Esc`) |
+| `/` / `I` / `⌘\` | Focus list search / Toggle right inspector / Toggle sidebar |
+
+---
+
+## Vault Layout & Measured Scale
+
+```text
+ai-notes/
+├── 00-inbox/          Quick capture; triage and archive regularly
+├── 10-notes/          Evergreen notes
+├── 20-projects/       Active and archived projects
+├── 30-people/         People & relationships
+├── 90-templates/      Note, project, and person templates
+├── attachments/       Validated image attachments (created on first upload)
+├── .trash/            30-day Recently Deleted store (Obsidian-compatible)
+├── .vault-tools/
+│   ├── vault.py       CLI entrypoint (zero third-party dependencies)
+│   ├── ai_notes/      Modular Python engine (parser, indexer, merge, trash, attachments, server)
+│   ├── web/           Apple HIG & Liquid Glass web view
+│   ├── commit.sh      Pipeline: validate -> conflict gate -> manifest -> git commit
+│   ├── export.sh      Verified tar.gz backup (incl. Git history) + SHA-256 checksum
+│   └── tests/         32 unit, merge, API, security, and WCAG contrast audit tests
+├── ARCHITECTURE.md    Sync semantics, conflict matrix, and design specs
+└── INDEX.md           Root map with [[wikilinks]]
+```
+
+**Measured performance** (`python3 .vault-tools/vault.py bench --count 1000`, Apple Silicon):
+- **1,000 notes**: first index `45.9 ms` · incremental index `18.7 ms` · full-text search `22.7 ms` · 2-hop neighbor graph `0.3 ms`
+- **10,000+ notes**: single-pass stat+hash caching keeps incremental updates sub-second; graph view always enforces a bounded k-hop node cap.
+
+---
+
+## Design & Accessibility
+
+The built-in web view follows Apple Human Interface Guidelines via [`dickwu/apple-design-skill`](https://github.com/dickwu/apple-design-skill):
+
+- **Two-layer material discipline**: Liquid Glass (`backdrop-filter`) is restricted exclusively to floating navigation chrome (sidebar, sticky toolbar, compact bottom tab bar); reading surfaces, grouped lists, graph cards, and sheets remain opaque semantic surfaces.
+- **Verified contrast**: All 27 semantic tokens and text/background pairs are tested automatically in CI to satisfy **WCAG ≥ 4.5:1** across both light and dark modes.
+- **Native system adaptation**: Follows OS `prefers-color-scheme` automatically (no manual theme switch) and honors `prefers-reduced-motion`, `prefers-reduced-transparency`, `prefers-contrast: more`, and `44×44 px` minimum touch targets.
+
+---
+
+## Testing & Backup
+
+```bash
+# Run all 32 unit, three-way merge, trash, rename, API, security & WCAG audit tests
 python3 .vault-tools/tests/test_vault.py
-python3 .vault-tools/vault.py bench --count 1000
-.vault-tools/commit.sh "my change"
+
+# Engineering commit pipeline (validate -> conflict check -> manifest -> git commit)
+.vault-tools/commit.sh --strict "describe your update"
+
+# Verified full vault + Git history backup with SHA-256 checksum
 .vault-tools/export.sh
 ```
 
-Open the directory in Obsidian directly — it remains a 100% standard vault.
-
 ## License
 
-MIT
+[MIT](LICENSE)
