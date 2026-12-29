@@ -18,4 +18,4 @@ jobs:
       - name: Test suite (unit, merge, API, design audit)
         run: python3 .vault-tools/tests/test_vault.py
       - name: Build static web snapshot
-        run: python3 .vault-tools/vault.py build-web --output /tmp/ai-notes-snapshot.html
+        run: python3 .vault-tools/vault.py build-web --out /tmp/ai-notes-snapshot.html
