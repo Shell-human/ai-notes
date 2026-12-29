@@ -7,7 +7,7 @@
 *Concise · Efficient · Built to run for years.*
 
 [![Validate](https://github.com/Shell-human/ai-notes/actions/workflows/validate.yml/badge.svg)](https://github.com/Shell-human/ai-notes/actions/workflows/validate.yml)
-![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-0071ec)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-0071ec)
 ![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-34c759)
 ![WCAG AA 4.5:1](https://img.shields.io/badge/Contrast-WCAG_AA_%E2%89%A5_4.5:1-166d2d)
 ![License MIT](https://img.shields.io/badge/License-MIT-8e8e93)
@@ -30,7 +30,7 @@ English · [简体中文](README.zh-CN.md)
 
 1. **Files are canonical.** Plain Markdown, YAML frontmatter, `[[wikilinks]]`, and Git history are the single source of truth. Any UI — Obsidian, the built-in web view, or a hosted Space — is just a replaceable view.
 2. **Never silently lose data or diverge.** Every edit, soft-delete, purge, and rename runs through a deterministic four-state **three-way merge** (`base / vault / view`). Concurrent edits return `409 Conflict` and preserve both versions explicitly.
-3. **Zero bloat, zero lock-in.** Pure Python 3.10+ standard library on the backend; vanilla HTML/CSS/ES modules with zero external CDN fonts or scripts on the frontend. Unzip a backup years from now and open it directly in Obsidian.
+3. **Zero bloat, zero lock-in.** Pure Python 3.11+ standard library on the backend; vanilla HTML/CSS/ES modules with zero external CDN fonts or scripts on the frontend. Unzip a backup years from now and open it directly in Obsidian.
 
 ---
 

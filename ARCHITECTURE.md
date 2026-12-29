@@ -14,7 +14,7 @@ Concise + efficient + built to run for years. Vault files are canonical; any UI 
 ## Components
 
 - **Vault** (this directory): Markdown + YAML frontmatter + `[[wikilinks]]`, Git history, Obsidian-compatible
-- **Toolkit package** (`.vault-tools/ai_notes/`): zero-dependency Python 3.10+ modular engine behind `.vault-tools/vault.py`:
+- **Toolkit package** (`.vault-tools/ai_notes/`): zero-dependency Python 3.11+ modular engine behind `.vault-tools/vault.py`:
   - `parser.py`: YAML frontmatter (inline & block lists, quotes, aliases, CRLF/BOM normalization), code-block-aware `[[wikilink]]` extraction, CJK-safe word counting
   - `storage.py`: atomic temp-file + `fsync` + `os.replace` writes, canonical LF-normalized SHA-256 hashing, strict vault path containment
   - `indexer.py`: single-pass `stat (mtime_ns, size)` + SHA-256 incremental index with backlinks, tag inverted index, folder counts, broken links, and orphan detection

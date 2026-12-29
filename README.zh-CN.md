@@ -7,7 +7,7 @@
 *简洁 · 高效 · 经得起多年运行。*
 
 [![Validate](https://github.com/Shell-human/ai-notes/actions/workflows/validate.yml/badge.svg)](https://github.com/Shell-human/ai-notes/actions/workflows/validate.yml)
-![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-0071ec)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-0071ec)
 ![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-34c759)
 ![WCAG AA 4.5:1](https://img.shields.io/badge/Contrast-WCAG_AA_%E2%89%A5_4.5:1-166d2d)
 ![License MIT](https://img.shields.io/badge/License-MIT-8e8e93)
@@ -30,7 +30,7 @@
 
 1. **文件即唯一事实来源（Canonical）。** 纯文本 Markdown、YAML frontmatter、`[[双向链接]]` 与 Git 历史就是你的全部资产；无论是 Obsidian、内置 Web 视图还是云端 Space，都只是可替换的视图层。
 2. **绝不静默丢数据或静默分叉。** 每次编辑、软删除、彻底清理与标题重命名都经过确定性的四态 **三路合并（Three-Way Merge）**（`base / vault / view`）；并发冲突一律返回 `409 Conflict` 并完整保留双方版本。
-3. **零依赖、零锁定。** 后端仅依赖 Python 3.10+ 标准库，前端为原生 HTML/CSS/ES 模块、零外部 CDN 字体与脚本；多年后解压任意备份，依然能直接用 Obsidian 打开。
+3. **零依赖、零锁定。** 后端仅依赖 Python 3.11+ 标准库，前端为原生 HTML/CSS/ES 模块、零外部 CDN 字体与脚本；多年后解压任意备份，依然能直接用 Obsidian 打开。
 
 ---
 
