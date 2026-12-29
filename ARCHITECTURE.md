@@ -1,38 +1,46 @@
 ---
-title: 架构
-tags: [系统]
+title: Architecture
+tags: [system]
 created: 2026-01-01
 updated: 2026-01-01
 ---
 
-# AI Notes — 工程架构
+# AI Notes — Architecture
 
-## 设计原则
-简洁+高效+能长期运行。文件库 canonical，Space 是视图+入口。任何同步都不许静默丢数据或静默分叉。
+## Principles
 
-## 组件
-- **Vault**（本目录）：Markdown + frontmatter + `[[wikilink]]`，Git 版本历史，Obsidian 兼容
-- **Index**（.vault-tools/vault.py）：增量索引（hash 缓存）、校验（断链/重名/缺 frontmatter）
-- **Manifest**（.vault-manifest.json）：每篇笔记上次同步的 hash，three-way merge 的 base
-- **Space**（ai-notes）：视图层，存 base_hash 做 three-way merge，冲突显式标记
-- **Sync**：每日 cron + 手动触发；同步前先对账，差异先合并进文件并提交，再收敛
+Concise + efficient + built to run for years. Vault files are canonical; any UI is a view. No sync may silently lose data or silently diverge.
 
-## 同步语义（three-way merge）
-每篇笔记比较三份：base（上次同步）、vault（文件）、space（视图）。
-- 只有一边变 → 接受变的那边，更新 base
-- 两边都变且不同 → **冲突**：两版都保留、显式标记、等合并，绝不静默覆盖或静默分叉
-- 一边删、一边改 → 冲突；两边都删 → 删除
-设计教训：只防覆盖不够——不写回、不合并的同步会让分叉静默存在，且视图改过的笔记之后文件更新再也进不来。three-way merge 即为修复。
+## Components
 
-## 数据规范
-- frontmatter 必填：title / tags / created / updated；title 全库唯一（链接目标）
-- 文件夹：00-收件箱 10-笔记 20-项目 30-人物 90-模板；单文件夹过千按年份分片
-- 提交流程：validate → build index → git commit（环境不运行 git hooks，靠 commit.sh 串联）
+- **Vault** (this directory): Markdown + frontmatter + `[[wikilinks]]`, Git history, Obsidian-compatible
+- **Index** (`.vault-tools/vault.py`): incremental index (hash cache), validation (broken links / duplicate titles / missing frontmatter)
+- **Manifest** (`.vault-manifest.json`): per-note hash at last sync, the base of the three-way merge
+- **View** (web UI): stores a base hash per note for three-way merge, marks conflicts explicitly
+- **Sync**: daily schedule + manual trigger; reconcile first, merge differences into files and commit, then converge
 
-## 规模与性能（实测）
-- 10,008 篇：首次索引 2.8s，增量 1.6s，全文扫描 0.3s，图谱边构建 0.26s
-- 图谱视图：默认邻居视图+标签过滤，不全图硬画
+## Sync semantics (three-way merge)
 
-## 备份与恢复
-- .vault-tools/export.sh 打包全库+Git 历史；恢复 = 解包即用，Obsidian 可直接打开
-- 重要导出定期拿走，不要把任何单一云端当唯一备份
+Each note compares three versions: base (last sync), vault (file), view (UI).
+
+- Only one side changed → accept that side, update base
+- Both sides changed and differ → **conflict**: keep both versions, mark explicitly, wait for merge; never silently overwrite or silently diverge
+- One side deleted, other changed → conflict; both deleted → delete
+
+Design lesson: preventing overwrite is not enough. A sync that neither writes back nor merges lets divergence exist silently, and notes edited in the view stop receiving file updates. The three-way merge is the fix.
+
+## Data rules
+
+- Required frontmatter: `title` / `tags` / `created` / `updated`; titles are unique across the vault (they are link targets)
+- Folders: `00-inbox`, `10-notes`, `20-projects`, `30-people`, `90-templates`; shard by year past ~1,000 notes per folder
+- Commit pipeline: validate → build index → manifest → git commit (`.vault-tools/commit.sh`)
+
+## Scale (measured)
+
+- 10,008 notes: first index 2.8s, incremental 1.6s, full-text scan 0.3s, graph edge build 0.26s
+- Graph view: neighbor view + tag/folder filters by default, node cap applied; never draw the full graph by default
+
+## Backup and restore
+
+- `.vault-tools/export.sh` packages the whole vault including Git history; restore is unzip-and-use, Obsidian opens it directly
+- Take important exports with you; never treat any single cloud as the only backup
